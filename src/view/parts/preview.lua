@@ -78,8 +78,8 @@ end
 
 -- The preview is asked for the name the cursor is on (or for none): a folder is told at once, a file by the program.
 function preview.follow()
-	local item = nav.cursor_item()
-	local path = item ~= nil and S.preview_on and nav.path_of(item.name) or nil
+	local item = nav.cursor_entry()
+	local path = item ~= nil and S.preview_on and item.path or nil
 	if path == P.path then
 		return nil
 	end
@@ -312,9 +312,9 @@ end
 -- An action of the preview's buttons.
 function preview.action(action)
 	if action.kind == "press" and action.from == "pdf-next" then
-		return b.merge(preview.page(1), u:focus(kit.LIST))
+		return b.merge(preview.page(1), act.focus_view())
 	elseif action.kind == "press" and action.from == "pdf-previous" then
-		return b.merge(preview.page(-1), u:focus(kit.LIST))
+		return b.merge(preview.page(-1), act.focus_view())
 	end
 	return nil
 end

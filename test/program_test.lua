@@ -286,3 +286,61 @@ test(
 		expect(err.code):to_be("not-found")
 	end
 )
+
+test("the names of another folder are told as the open folder's are, with no filter and no git unless asked", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	run(app, "arrange", { filter = "a" })
+	local told = run(app, "children", { dir = path.join(root, "docs") })
+	expect(told.total):to_be(0)
+	fs.write(path.join(root, "docs", "n.md"), "x")
+	fs.mkdir(path.join(root, "docs", "deep"))
+	fs.write(path.join(root, "docs", ".hid"), "x")
+	told = run(app, "children", { dir = path.join(root, "docs") })
+	expect(names(told)):to_equal({ "deep", "n.md" })
+	expect(told.dir):to_be(path.join(root, "docs"))
+	-- The open folder is as it was: the filter is still the person's there.
+	expect(names(run(app, "refresh", {}))):to_equal({ "a.txt" })
+	local failed = pcall(run, app, "children", { dir = path.join(root, "nothing") })
+	expect(failed):to_be(false)
+end)
+
+test("a small picture is made of a drawing, none of a text, and a folder that is left lets them go", function()
+	local root = tree()
+	local drawing = path.join(root, "d.svg")
+	fs.write(
+		drawing,
+		'<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="red"/></svg>'
+	)
+	local app = started(root)
+	-- No view runs here to be given a picture: a stand-in names each by the size of its bytes.
+	local thumbs = require("thumbs")
+	local held = {}
+	thumbs.attach = function(bytes)
+		held[#held + 1] = #bytes
+		return "picture" .. #held
+	end
+	thumbs.detach = function(name)
+		held[#held + 1] = -1
+	end
+	run(app, "open", { dir = root })
+	local told = run(app, "thumbs", { paths = { drawing, path.join(root, "a.txt"), path.join(root, "nothing.png") } })
+	assert(
+		told.thumbs[drawing] ~= nil and type(told.thumbs[drawing].name) == "string",
+		"the drawing has a small picture"
+	)
+	expect(told.thumbs[drawing].width):to_be(40)
+	assert(told.thumbs[path.join(root, "a.txt")] == nil, "a text has none")
+	assert(told.thumbs[path.join(root, "nothing.png")] == nil, "a file that is not there has none")
+	local again = run(app, "thumbs", { paths = { drawing } })
+	expect(again.thumbs[drawing].name):to_be(told.thumbs[drawing].name)
+	expect(#held):to_be(1)
+	run(app, "open", { dir = path.join(root, "docs") })
+	expect(held[2]):to_be(-1)
+	local after = run(app, "thumbs", { paths = { drawing } })
+	assert(
+		after.thumbs[drawing] ~= nil and after.thumbs[drawing].name ~= told.thumbs[drawing].name,
+		"the picture is made again where the folder is open again"
+	)
+end)

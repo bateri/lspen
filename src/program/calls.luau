@@ -9,6 +9,7 @@ local folder = require("folder")
 local places = require("places")
 local preview = require("preview")
 local settings = require("settings")
+local thumbs = require("thumbs")
 local watch = require("watch")
 
 local calls = {}
@@ -16,6 +17,9 @@ local calls = {}
 -- How many names a window has, at most, and how many `open` and `arrange` tell at once.
 local WINDOW = 600
 local FIRST = 300
+
+-- How many paths `thumbs` is asked of at once.
+local THUMBS = 40
 
 type Open = {
 	dir: string,
@@ -146,6 +150,7 @@ function calls.new(options: { config: string?, start: string? }?)
 		run = function(p: any)
 			local dir = resolve(p.dir)
 			preview.release()
+			thumbs.release()
 			state.filter = ""
 			read(dir)
 			settings.remember(state.kept, dir)
@@ -160,6 +165,39 @@ function calls.new(options: { config: string?, start: string? }?)
 		run = function(p: any)
 			read(opened().dir)
 			return told(1, p.keep)
+		end,
+	}
+
+	-- The names of another folder, for the tree (the folder opened in it) and for the columns (the folders on the way
+	-- to the one that is open): the first window of them, in the order and with the hidden names left out as the open
+	-- folder is, with no filter. `git` asks git's word on them too.
+	served.children = {
+		params = schema.object({ dir = schema.string(), git = schema.optional(schema.boolean) }),
+		run = function(p: any)
+			local dir = resolve(p.dir)
+			local all = folder.read(dir, p.git == true)
+			local shown = folder.arrange(
+				all,
+				{ sort = state.kept.sort, desc = state.kept.desc, hidden = state.kept.hidden, filter = "" }
+			)
+			return {
+				dir = text.to_wire(dir),
+				total = #shown,
+				entries = folder.wire(shown, 1, WINDOW),
+			}
+		end,
+	}
+
+	-- The small pictures of the files the page is drawing as tiles, `{ [path] = { name, width, height } }`.
+	served.thumbs = {
+		params = schema.object({ paths = schema.array(schema.string(), { max = THUMBS }) }),
+		cancel = true,
+		run = function(p: any)
+			local paths = {}
+			for _, wire in p.paths do
+				table.insert(paths, text.from_wire(wire))
+			end
+			return { thumbs = thumbs.of(paths) }
 		end,
 	}
 

@@ -43,10 +43,10 @@ end
 folder.extension_of = extension_of
 
 -- Reads the folder `dir`: its names and git's word on them. A folder that cannot be read raises the failure of
--- `fs.list` (`not-found`, `denied`, `not-a-directory`).
-function folder.read(dir: string): ({ Entry }, git.Status?)
+-- `fs.list` (`not-found`, `denied`, `not-a-directory`). Where `withgit` is false git is not asked.
+function folder.read(dir: string, withgit: boolean?): ({ Entry }, git.Status?)
 	local listed = fs.list(dir, { stat = true })
-	local status = git.status(dir)
+	local status = withgit ~= false and git.status(dir) or nil
 	local entries: { Entry } = {}
 	for _, item in listed do
 		local letter = status ~= nil and status.letters[item.name] or nil

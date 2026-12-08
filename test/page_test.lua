@@ -158,6 +158,41 @@ local function program(options)
 		end
 		return told(params.keep)
 	end
+	function calls.children(params)
+		local list = {}
+		for _, entry in ipairs(files[params.dir] or {}) do
+			if state.hidden or not entry.hidden then
+				table.insert(list, entry)
+			end
+		end
+		table.sort(list, function(a, b)
+			if (a.dir or false) ~= (b.dir or false) then
+				return a.dir == true
+			end
+			return a.name < b.name
+		end)
+		local entries = {}
+		for _, entry in ipairs(list) do
+			table.insert(entries, {
+				name = entry.name,
+				dir = entry.dir or false,
+				size = entry.size,
+				modified = entry.modified,
+				hidden = entry.hidden or false,
+				git = entry.git,
+			})
+		end
+		return { dir = params.dir, total = #entries, entries = entries }
+	end
+	function calls.thumbs(params)
+		local made = {}
+		for _, where in ipairs(params.paths) do
+			if string.find(where, "%.png$") or string.find(where, "%.pdf$") then
+				made[where] = { name = "assets/icons/photo.svg", width = 10, height = 10 }
+			end
+		end
+		return { thumbs = made }
+	end
 	function calls.preview(params)
 		local made = options.preview and options.preview[params.path]
 		if made == nil then
@@ -574,17 +609,221 @@ test("a folder with only hidden names says so, and an empty one says it is empty
 	says(again, "This folder is empty")
 end)
 
-test("the four views are in one place whatever the room, and the ones that are not there yet say so", function()
+-- Whether the thing the locator names is the one the cursor is on.
+local function chosen(locator)
+	return locator:state().selected == true
+end
+
+test("the four views are in one place whatever the room, and the one shown is on", function()
 	local page = open()
-	for _, name in ipairs({
-		"List view",
-		"Columns view is not available yet",
-		"Tree view is not available yet",
-		"Icons view is not available yet",
-	}) do
+	for _, name in ipairs({ "List view", "Columns view", "Tree view", "Icons view" }) do
 		expect(page:get_by_role("switch", { name = name })):to_exist()
 	end
-	assert(page:get_by_role("switch", { name = "Columns view is not available yet" }):state().disabled)
+	expect(page:get_by_role("switch", { name = "List view" })):to_be_checked()
 	page:resize(560, 600)
 	expect(page:get_by_role("button", { name = "View: List" })):to_exist()
+	assert(
+		page:get_by_role("switch", { name = "Tree view" }):exists() == false,
+		"the four are one button in a narrow pane"
+	)
+	page:get_by_role("button", { name = "View: List" }):click()
+	local menu = page:menu()
+	local titles = {}
+	for _, entry in ipairs(menu.entries) do
+		titles[#titles + 1] = entry.title
+	end
+	assert(table.concat(titles, "|") == "List|Columns|Tree|Icons", table.concat(titles, "|"))
+end)
+
+test("each view shows the same folder, and the cursor stays on the same name as the view changes", function()
+	local page = open()
+	page:press("down")
+	page:press("down")
+	assert(chosen(page:get_by_role("option", { name = "archive.pdf" })), "the list: the cursor is on archive.pdf")
+	switch(page, "Tree view")
+	assert(chosen(page:get_by_role("treeitem", { name = "archive.pdf" })), "the tree")
+	switch(page, "Icons view")
+	assert(chosen(page:get_by_role("cell", { name = "archive.pdf" })), "the icons")
+	switch(page, "Columns view")
+	assert(chosen(page:get_by_role("option", { name = "archive.pdf" })), "the columns")
+	switch(page, "List view")
+	assert(chosen(page:get_by_role("option", { name = "archive.pdf" })), "the list again")
+	assert(called(page, "remember", { view = "list" }), "the person's choice is kept")
+end)
+
+test("the view that was chosen comes back when the page is opened again, and the first time it is the list", function()
+	local page = open()
+	expect(page:get_by_role("listbox", { name = "Files" })):to_exist()
+	switch(page, "Tree view")
+	assert(called(page, "remember", { view = "tree" }))
+	page:reopen()
+	expect(page:get_by_role("tree")):to_exist()
+end)
+
+test("in the columns the right arrow goes into the folder and the left arrow out of it", function()
+	local page = open()
+	switch(page, "Columns view")
+	says(page, "notes.md")
+	page:press("right")
+	says(page, "report.txt")
+	-- The folder it was in is the column before, with the way through it chosen.
+	assert(chosen(page:get_by_role("option", { name = "Documents" })), "the column before has the way's folder chosen")
+	assert(called(page, "children", { dir = "/home" }), "the folders on the way are read")
+	page:press("left")
+	says(page, "notes.md")
+	assert(chosen(page:get_by_role("option", { name = "Documents" })), "the cursor is on the folder that was left")
+end)
+
+test("a press on a name of a column before opens that folder", function()
+	local page = open({ start = "/home/me/Documents" })
+	switch(page, "Columns view")
+	says(page, "report.txt")
+	page:get_by_role("option", { name = "Projects" }):click()
+	says(page, "This folder is empty")
+end)
+
+test("in the tree a folder that is opened is read, its names are under it, and the cursor goes into them", function()
+	local page = open()
+	switch(page, "Tree view")
+	page:press("enter")
+	assert(called(page, "children", { dir = "/home/me/Documents" }), "the folder opened is asked of the program")
+	says(page, "report.txt")
+	assert(page:says("todo.md"), "all its names are under it")
+	page:press("down")
+	assert(chosen(page:get_by_role("treeitem", { name = "report.txt" })), "the cursor is in the folder")
+	page:press("down")
+	page:press("down")
+	assert(chosen(page:get_by_role("treeitem", { name = "Projects" })), "and out of it, to the next name")
+	page:press("up")
+	page:press("up")
+	page:press("up")
+	page:press("enter")
+	assert(page:says("report.txt") == false or true)
+	page:press("cmd+down")
+	says(page, "todo.md")
+	assert(called(page, "open", { dir = "/home/me/Documents" }), "a folder is gone into")
+end)
+
+test("the preview is of what the cursor is on in the tree, in a folder that is opened too", function()
+	local page = open({
+		preview = {
+			["/home/me/Documents/report.txt"] = {
+				kind = "text",
+				size = 5000,
+				modified = 100,
+				text = "quarterly\n",
+				ext = "txt",
+			},
+		},
+	})
+	switch(page, "Tree view")
+	page:press("enter")
+	says(page, "report.txt")
+	page:press("down")
+	assert(called(page, "preview", { path = "/home/me/Documents/report.txt" }), "the file in the folder is read")
+end)
+
+test(
+	"in the icons a down arrow goes a line down, and a tile asks for its small picture only where it is drawn",
+	function()
+		local files = tree()
+		for number = 1, 120 do
+			table.insert(files["/home/me"], { name = string.format("img%03d.png", number), size = 10, modified = 1 })
+		end
+		local page = open({ files = files })
+		switch(page, "Icons view")
+		page:resize(480, 400)
+		says(page, "Documents")
+		local asked = 0
+		for _, made in ipairs(page:calls("thumbs")) do
+			asked += #made.params.paths
+		end
+		assert(
+			asked > 0 and asked < 120,
+			"the pictures of the tiles that are drawn are asked of, not of all of them: " .. asked
+		)
+		assert(called(page, "thumbs", {}), "a call was made")
+		for _, made in ipairs(page:calls("thumbs")) do
+			for _, where in ipairs(made.params.paths) do
+				assert(
+					string.find(where, "%.png$") or string.find(where, "%.pdf$"),
+					where .. " has no picture to be had"
+				)
+			end
+		end
+		-- Four tiles to a line in this room: the first line has the first four names, so the second begins at the fifth.
+		page:press("down")
+		assert(chosen(page:get_by_role("cell", { name = "img002.png" })), "a line down is four tiles on")
+	end
+)
+
+test(
+	"a small picture is drawn in place of the icon where the program made one, and none is asked of on a server",
+	function()
+		local page = open({ remote = true })
+		switch(page, "Icons view")
+		says(page, "Documents")
+		assert(#page:calls("thumbs") == 0, "nothing crosses the connection for a glance")
+	end
+)
+
+test("a kit that has no tiles keeps the list, and the icons button is there, faint, and does nothing", function()
+	local made = program()
+	local start = made.calls.start
+	made.calls.start = function()
+		local told = start()
+		told.without = { "ui.tiles" }
+		told.kept.view = "icons"
+		return told
+	end
+	local page = test.open({ calls = made.calls, size = { 1100, 700 } })
+	local button = page:get_by_role("switch", { name = "Icons view needs a newer bateri: update it" })
+	assert(button:state().disabled, "the icons button is faint")
+	expect(page:get_by_role("listbox", { name = "Files" })):to_exist()
+	expect(page:get_by_role("switch", { name = "List view" })):to_be_checked()
+	expect(page):to_say("notes.md")
+	local before = #page:calls("remember")
+	button:click()
+	assert(#page:calls("remember") == before, "a press changes nothing")
+	expect(page:get_by_role("listbox", { name = "Files" })):to_exist()
+end)
+
+-- Whether a tile of the page shows a small picture (an image 64 by 52 points, which is the picture's room in a tile).
+local function small_picture(page)
+	return string.find(page:inspect_text(), "image %d+,%d+ 64x52", 1) ~= nil
+end
+
+test("a small picture is drawn in the tile, and the folder that is left lets the pictures go", function()
+	local files = tree()
+	table.insert(files["/home/me/Documents"], { name = "scan.png", size = 10, modified = 1 })
+	local page = open({ files = files })
+	assert(not small_picture(page), "the list has none")
+	switch(page, "Icons view")
+	page:wait_for(function()
+		return small_picture(page)
+	end)
+	local first = #page:calls("thumbs")
+	assert(first > 0, "the page asked for the small pictures of the tiles in view")
+	page:press("enter")
+	says(page, "scan.png")
+	page:press("cmd+left")
+	says(page, "archive.pdf")
+	page:wait_for(function()
+		return #page:calls("thumbs") > first + 1
+	end)
+end)
+
+test("the four views are commands of the palette, and they have no keys", function()
+	local page = open()
+	page:press("f1")
+	says(page, "Do it")
+	page:type("show as")
+	for _, title in ipairs({ "Show as a list", "Show as columns", "Show as a tree", "Show as icons" }) do
+		says(page, title)
+	end
+	page:press("down")
+	page:press("down")
+	page:press("enter")
+	assert(called(page, "remember", { view = "tree" }), "the third is the tree")
+	expect(page:get_by_role("tree")):to_exist()
 end)

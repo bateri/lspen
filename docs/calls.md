@@ -35,9 +35,11 @@ the others as the list comes to rows it has not read.
 
 | call | params | answers |
 |---|---|---|
-| `start` | none | `{ dir, home, host, user, remote, kept }`: the folder to start in (the one that is open where the page started again, else the folder lspen was given, else the home folder), the machine, whether it is reached over `ssh`, and what lspen remembers (`view`, `side`, `preview`, `hidden`, `sort`, `desc`) |
+| `start` | none | `{ dir, home, host, user, remote, kept }`: the folder to start in (the one that is open where the page started again, else the folder lspen was given, else the home folder), the machine, whether it is reached over `ssh`, and what lspen remembers (`view`, `side`, `preview`, `hidden`, `sort`, `desc`). A stand-in program may add `without`, the names of the kit's features the page acts as if the terminal lacked (`ui.tiles`): the real program never does |
 | `open` | `{ dir, keep? }` | the folder. A `dir` that is not absolute is read from the folder that is open (`~` is home). The filter is cleared. The folder joins the recent ones, which the projects come from |
 | `refresh` | `{ keep? }` | the open folder, read again |
+| `children` | `{ dir, git? }` | `{ dir, total, entries }`: the first window of the names of another folder (the tree's open folders, the folders on the way in the columns), ordered and with hidden names left out as the open folder's are, with no filter. `git` asks git's word on them |
+| `thumbs` | `{ paths }` | `{ thumbs }`: for up to 40 files, `{ [path] = { name, width, height } }`, the small picture of each that has one (a picture, a drawing, the first page of a PDF) to be drawn by `name`. The view holds at most 400 of them, and lets them go when the open folder is another |
 | `window` | `{ first, last }` | `{ first, entries, total }`: places `first` to `last` of the names shown (at most 600) |
 | `arrange` | `{ sort?, desc?, hidden?, filter?, keep? }` | the folder. `sort` is `name`, `modified`, `size` or `kind`. What is said is remembered, but the filter |
 | `preview` | `{ path }` | what the file is, below. Cancelled when the cursor moves on |

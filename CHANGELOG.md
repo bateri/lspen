@@ -17,4 +17,8 @@ previous one did.
 - **Places.** The home folder and its usual folders, the projects you were in lately, and the room the disk has.
 - **Find a name** by typing it where the list is, or with the filter in the bar (`⌘F`).
 - **Commands.** `F1` lists everything that can be done now, and `⌘?` the keys; a right press on a name opens the same.
-- **Narrow panes** put the preview away first, then the places.
+- **Four views.** The list, columns (the way you came in a column each, `Right` goes into a folder and `Left` out of
+  it), a tree (a folder opens in place) and icons (a small picture for a picture or a PDF, the kind's icon for the
+  rest). The four buttons are always in the same place, and the view you chose is the one lspen opens with next time.
+  A terminal older than icons shows that button faint.
+- **Narrow panes** put the preview away first, then the places, and the four view buttons become one menu.

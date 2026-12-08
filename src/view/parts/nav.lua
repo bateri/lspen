@@ -15,23 +15,46 @@ local WINDOW = 200
 -- The subscription to the folder's changes, and the call of a read that is going.
 local watching, reading = nil, nil
 
--- The entry of the wire as a row of the list: its name is its key.
-local function row_of(entry)
+-- The path of the name `name` in the folder `dir`.
+local function join(dir, name)
+	return (dir == "/" and "" or dir) .. "/" .. name
+end
+nav.join = join
+
+-- The entry of the wire as a row of the views: its name is its key (the tree's keys are paths: it says its path).
+local function row_of(entry, dir)
 	entry.key = entry.name
 	entry.title = entry.name
+	entry.path = join(dir, entry.name)
 	return entry
+end
+
+-- A name read of the open folder is put in its place.
+local function put(place, entry)
+	S.items[place] = row_of(entry, S.here.dir)
+	S.by_name[entry.name] = entry
 end
 
 -- What the program said of the folder is put in the page: its names from `first`, how many there are, git's word.
 local function take_folder(told)
+	local same = S.here ~= nil and S.here.dir == told.dir
 	S.here = told
 	S.failure = nil
 	S.items = {}
+	S.by_name = {}
 	S.reading = {}
 	for offset, entry in told.entries do
-		S.items[told.first + offset - 1] = row_of(entry)
+		put(told.first + offset - 1, entry)
 	end
 	told.entries = nil
+	S.version += 1
+	if not same then
+		-- Another folder: what was opened in it, and the small pictures of its files, are of the one left.
+		S.kids = {}
+		S.tree = { expanded = {}, cursor = nil, marks = {} }
+		S.thumbs = {}
+		act.thumbs_reset()
+	end
 	S.kept.sort, S.kept.desc, S.kept.hidden = told.sort, told.desc, told.hidden
 	S.filter.value = told.filter
 end
@@ -47,21 +70,100 @@ function nav.place_of(name)
 	return nil
 end
 
--- The name the cursor is on, or nil.
-function nav.cursor_name()
-	return S.list.cursor
-end
-
--- The item the cursor is on, or nil.
-function nav.cursor_item()
-	local place = S.list.cursor ~= nil and nav.place_of(S.list.cursor) or nil
-	return place ~= nil and S.items[place] or nil
-end
-
 -- The path of a name of the open folder.
 function nav.path_of(name)
-	local dir = S.here.dir
-	return (dir == "/" and "" or dir) .. "/" .. name
+	return join(S.here.dir, name)
+end
+
+-- The entry at `path`, wherever the page has read it (the open folder, a folder opened in the tree), or nil.
+function nav.entry_of_path(path)
+	if path == nil or S.here == nil then
+		return nil
+	end
+	local dir, name = string.match(path, "^(.*)/([^/]+)$")
+	if dir == nil then
+		return nil
+	end
+	dir = dir == "" and "/" or dir
+	if dir == S.here.dir then
+		return S.by_name[name]
+	end
+	local kids = S.kids[dir]
+	return kids ~= nil and kids.by_name[name] or nil
+end
+
+-- The entry the cursor is on, or nil: the tree's cursor is a path (and may be deep in it), the other views' a name.
+function nav.cursor_entry()
+	if S.here == nil then
+		return nil
+	elseif S.kept.view == "tree" then
+		return nav.entry_of_path(S.tree.cursor)
+	end
+	return S.list.cursor ~= nil and S.by_name[S.list.cursor] or nil
+end
+
+-- The name of the open folder the cursor is on, whichever view: the tree's cursor deep in it is on the name of the
+-- folder it is under, so that a view that is changed to has a name to be on.
+function nav.cursor_name()
+	if S.kept.view ~= "tree" then
+		return S.list.cursor
+	end
+	local path = S.tree.cursor
+	if path == nil or S.here == nil then
+		return nil
+	end
+	local below = string.sub(path, #join(S.here.dir, "") + 1)
+	return string.match(below, "^[^/]+")
+end
+
+-- The views are told which name is the cursor's when the view changes: the other views' is the tree's top name, and
+-- the tree's the path of the other views' name.
+function nav.sync_cursor(to)
+	if to == "tree" then
+		S.tree.cursor = S.list.cursor ~= nil and nav.path_of(S.list.cursor) or nil
+	elseif S.kept.view == "tree" then
+		S.list.cursor = nav.cursor_name()
+	end
+end
+
+-- The names of the folder `dir` that are not the open one (for the tree and the columns): asked of the program once,
+-- and again where `again` says so. `git` asks git's word on them too.
+local asking = {}
+function nav.children(dir, git, again)
+	if S.here == nil or asking[dir] or (S.kids[dir] ~= nil and not again) then
+		return
+	end
+	asking[dir] = true
+	local at = S.here.dir
+	kit.call("children", { dir = dir, git = git }, function(told, err)
+		asking[dir] = nil
+		if S.here == nil or S.here.dir ~= at then
+			return true
+		end
+		local kids = { total = 0, entries = {}, by_name = {} }
+		if err == nil then
+			kids.total = told.total
+			for offset, entry in told.entries do
+				row_of(entry, dir)
+				kids.entries[offset] = entry
+				kids.by_name[entry.name] = entry
+			end
+		end
+		S.kids[dir] = kids
+		S.version += 1
+		return true
+	end)
+end
+
+-- Opens the folder at `path` in the tree, or shuts it.
+function nav.expand(path, open)
+	if open then
+		S.tree.expanded[path] = true
+		nav.children(path, true)
+	else
+		S.tree.expanded[path] = nil
+	end
+	S.version += 1
 end
 
 -- Listens to the changes of the folder shown: it is asked for again (once, whatever the number of changes), with
@@ -92,6 +194,7 @@ local function arrive(told, keep)
 	else
 		S.list.cursor = nil
 	end
+	S.tree.cursor = S.list.cursor ~= nil and nav.path_of(S.list.cursor) or nil
 	watch(told.dir)
 	act.cursor_moved()
 end
@@ -100,7 +203,7 @@ end
 -- is the same folder and changes nothing of the way); `keep` is the name the cursor goes to.
 function nav.open(dir, how, keep)
 	how = how or "go"
-	return kit.call("open", { dir = dir, keep = keep }, function(told, err)
+	kit.call("open", { dir = dir, keep = keep }, function(told, err)
 		if err ~= nil then
 			S.failure = { dir = dir, words = kit.said(err) }
 			kit.toast(kit.said(err), "bad")
@@ -119,6 +222,7 @@ function nav.open(dir, how, keep)
 		act.places_changed()
 		return true
 	end)
+	return true
 end
 
 function nav.go_back()
@@ -151,7 +255,7 @@ function nav.refresh()
 	if S.here == nil or reading ~= nil then
 		return nil
 	end
-	local keep = S.list.cursor
+	local keep = nav.cursor_name()
 	reading = kit.call("refresh", { keep = keep }, function(told, err)
 		reading = nil
 		if err ~= nil then
@@ -174,6 +278,13 @@ function nav.refresh()
 				S.list.marks[name] = true
 			end
 		end
+		-- What is open in the tree is read again too: a folder in it may have changed as well.
+		for path in S.tree.expanded do
+			nav.children(path, true, true)
+		end
+		if S.tree.cursor ~= nil and nav.entry_of_path(S.tree.cursor) == nil and S.kids[S.tree.cursor] == nil then
+			S.tree.cursor = S.list.cursor ~= nil and nav.path_of(S.list.cursor) or nil
+		end
 		act.cursor_moved()
 		return true
 	end)
@@ -181,9 +292,14 @@ function nav.refresh()
 end
 
 -- Asks the program to order or filter the names another way (`how`: sort, desc, hidden, filter).
+local filtering = nil
 function nav.arrange(how)
-	how.keep = S.list.cursor
-	return kit.call("arrange", how, function(told, err)
+	how.keep = nav.cursor_name()
+	-- What was typed last is the filter: the answer to what was typed before it is not waited for.
+	if how.filter ~= nil and filtering ~= nil then
+		b.cancel(filtering)
+	end
+	local sent = kit.call("arrange", how, function(told, err)
 		if err ~= nil then
 			kit.toast(kit.said(err), "bad")
 			return true
@@ -193,9 +309,14 @@ function nav.arrange(how)
 			S.list.cursor = S.items[1] ~= nil and S.items[1].name or nil
 		end
 		S.list.marks = {}
+		S.tree.cursor = S.list.cursor ~= nil and nav.path_of(S.list.cursor) or nil
 		act.cursor_moved()
 		return true
 	end)
+	if how.filter ~= nil then
+		filtering = sent
+	end
+	return true
 end
 
 -- A sort by the column `by`: the same column turns the direction round.
@@ -224,8 +345,9 @@ function nav.need(first, last)
 					return true
 				end
 				for offset, entry in told.entries do
-					S.items[told.first + offset - 1] = row_of(entry)
+					put(told.first + offset - 1, entry)
 				end
+				S.version += 1
 				S.here.total = told.total
 				return true
 			end)

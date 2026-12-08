@@ -115,7 +115,7 @@ local function views(narrow)
 	if narrow then
 		local current = nil
 		for _, view in VIEWS do
-			if view.key == S.kept.view then
+			if view.key == commands.current() then
 				current = view
 			end
 		end
@@ -124,11 +124,15 @@ local function views(narrow)
 		return row
 	end
 	for _, view in VIEWS do
-		local on = S.kept.view == view.key
+		local on = commands.current() == view.key
 		local ok = offered(view.key)
 		row:child(u:icon_button("view-" .. view.key, {
 			icon = view.icon,
-			label = ok and (view.title .. " view") or (view.title .. " view is not available yet"),
+			label = ok and (view.title .. " view")
+				or (
+					view.key == "icons" and "Icons view needs a newer bateri: update it"
+					or view.title .. " view is not available"
+				),
 			on = on,
 			disabled = not ok,
 		}))
@@ -172,7 +176,7 @@ function bar.views_menu()
 	for _, view in VIEWS do
 		entries[#entries + 1] = { key = view.command, title = view.title, enabled = offered(view.key) }
 	end
-	return u:menu(VIEWS_MENU, entries, { near = u:name("view-menu") })
+	return u:menu(VIEWS_MENU, entries, { near = "view-menu" })
 end
 
 -- An action of the bar's controls: whether it was one, and its reply.
@@ -206,7 +210,8 @@ function bar.action(action)
 			result = act.run("view_" .. string.sub(from, 6))
 		end
 		if result ~= nil then
-			return b.merge(result, u:focus(kit.LIST))
+			S.refocus = true
+			return b.merge(result, act.focus_view())
 		end
 	elseif from == VIEWS_MENU and kind == "menu" then
 		return act.run(action.entry)

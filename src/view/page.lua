@@ -5,6 +5,7 @@
 
 local kit = require("./lib/kit")
 local bar = require("./parts/bar")
+local columns = require("./parts/columns")
 local commands = require("./parts/commands")
 local help = require("./parts/help")
 local list = require("./parts/list")
@@ -13,6 +14,9 @@ local palette = require("./parts/palette")
 local preview = require("./parts/preview")
 local side = require("./parts/side")
 local status = require("./parts/status")
+local thumbs = require("./parts/thumbs")
+local tiles = require("./parts/tiles")
+local tree = require("./parts/tree")
 
 local b, u, S, SIZE, act, lib = kit.b, kit.u, kit.S, kit.SIZE, kit.act, kit.lib
 
@@ -39,6 +43,26 @@ local function rule_y()
 	return b.div():h(1):w_full():no_shrink():bg("border")
 end
 
+-- --- The four views ----------------------------------------------------------------------------------------
+
+-- Each view draws the folder that is open (`view(room)`) and says where the keyboard goes while it is the one shown.
+local VIEWS = {
+	list = { view = list.view, focus = list.ID },
+	columns = { view = columns.view, focus = list.ID },
+	tree = { view = tree.view, focus = tree.FOCUS },
+	icons = { view = tiles.view, focus = tiles.ID },
+}
+
+-- The view that is shown: the one remembered, where it can be (a kit that has no tiles shows the list).
+local function current()
+	local view = S.kept.view
+	if VIEWS[view] ~= nil and commands.available[view] then
+		return view
+	end
+	return "list"
+end
+commands.current = current
+
 -- --- The commands -------------------------------------------------------------------------------------------
 
 local cmds = lib.commands(commands.for_library())
@@ -51,11 +75,7 @@ end
 local RUN = {}
 
 RUN.enter = function()
-	local item = nav.cursor_item()
-	if item ~= nil then
-		return act.open_item(item.name)
-	end
-	return true
+	return act.open_entry(nav.cursor_entry())
 end
 RUN.move = function()
 	return true
@@ -122,14 +142,25 @@ end
 RUN.pdf_previous = function()
 	return preview.page(-1)
 end
+RUN.into = function()
+	local entry = nav.cursor_entry()
+	if entry ~= nil and entry.dir then
+		return nav.open(entry.path, "go")
+	end
+	return true
+end
 for _, view in { "list", "columns", "tree", "icons" } do
 	RUN["view_" .. view] = function()
-		if commands.available[view] then
-			S.kept.view = view
-			remember({ view = view })
-		else
-			kit.toast("That view is not available yet", "info")
+		if not commands.available[view] then
+			return true
 		end
+		-- The cursor stays on the same name: each view says it in its own way. The keyboard goes to the view once it
+		-- is drawn (at the next key: a view that is not on the page cannot have it).
+		nav.sync_cursor(view)
+		S.kept.view = view
+		remember({ view = view })
+		act.cursor_moved()
+		S.refocus = true
 		return true
 	end
 end
@@ -145,14 +176,25 @@ end
 
 act.label = commands.label
 
--- Opens the name `name` of the folder: a folder is gone into.
-act.open_item = function(name)
-	local place = nav.place_of(name)
-	local item = place ~= nil and S.items[place] or nil
-	if item ~= nil and item.dir then
-		return nav.open(nav.path_of(item.name), "go")
+-- The keyboard goes to the view that is shown.
+act.focus_view = function()
+	return u:focus(VIEWS[current()].focus)
+end
+
+act.empty_words = list.empty
+act.thumbs_reset = thumbs.reset
+
+-- Opens the entry: a folder is gone into.
+act.open_entry = function(entry)
+	if entry ~= nil and entry.dir then
+		return nav.open(entry.path, "go")
 	end
 	return true
+end
+
+-- Opens the name `name` of the folder that is open.
+act.open_item = function(name)
+	return act.open_entry(S.by_name[name])
 end
 
 act.open_place = function(path)
@@ -168,13 +210,8 @@ act.places_changed = function()
 end
 
 -- The filter's words changed: the program narrows the names (the one asked for last is the one that stands).
-local filtering = nil
 act.filter = function(text)
-	if filtering ~= nil then
-		b.cancel(filtering)
-	end
-	filtering = nav.arrange({ filter = text })
-	return true
+	return nav.arrange({ filter = text })
 end
 
 act.clear_filter = function()
@@ -224,7 +261,7 @@ local function render(size, now, reduce_motion)
 		end
 		local pv = preview_on and preview_width(size.w, side_on) or 0
 		local room = size.w - (side_on and SIZE.side or 0) - pv
-		middle:child(list.view(room))
+		middle:child(VIEWS[current()].view(room))
 		if preview_on then
 			middle:child(rule_x())
 			middle:child(preview.view(pv))
@@ -266,7 +303,11 @@ local MENU = {
 
 local function context(key, at)
 	if key ~= nil then
-		S.list.cursor = key
+		if current() == "tree" then
+			S.tree.cursor = key
+		else
+			S.list.cursor = key
+		end
 		act.cursor_moved()
 	end
 	local entries = {}
@@ -296,11 +337,11 @@ local function on_action(action)
 		return act.run(action.id)
 	elseif from == "context" and kind == "menu" then
 		return act.run(action.entry)
-	elseif from == list.ID and kind == "context" then
+	elseif (from == list.ID or from == tiles.ID or from == tree.ID) and kind == "context" then
 		return context(action.key, action.at)
 	end
 	local result = nil
-	for _, part in { palette, help, bar, list, preview } do
+	for _, part in { palette, help, bar, list, tiles, tree, columns, preview } do
 		result = part.action(action)
 		if result ~= nil then
 			return result
@@ -331,8 +372,9 @@ local function handle(event)
 	-- A key is the list's unless the keyboard is in a field or an element has it: a press on a place or on a head
 	-- gave the keyboard to nothing, and the arrows are still the list's.
 	local freed = nil
-	if kind == "key" and S.overlay == nil and u.holder == "page" and u:target() == nil then
-		freed = u:focus(list.ID)
+	if kind == "key" and S.overlay == nil and u.holder == "page" and (S.refocus or u:target() == nil) then
+		S.refocus = false
+		freed = act.focus_view()
 	end
 	local reply, actions, taken = u:handle(event)
 	reply = b.merge(freed, reply)
@@ -363,6 +405,12 @@ local function handle(event)
 	elseif kind == "key" and not taken and S.overlay == nil then
 		if event.key == "escape" and S.filter.value ~= "" then
 			reply = b.merge(reply, act.clear_filter())
+		elseif
+			current() == "columns"
+			and (event.key == "left" or event.key == "right")
+			and not (event.mods or {}).command
+		then
+			reply = b.merge(reply, event.key == "left" and nav.go_up() or RUN.into())
 		elseif typed(event) and not bar.typing() then
 			reply = b.merge(reply, bar.focus(), bar.put(S.filter.value .. event.key), act.filter(S.filter.value))
 		end
@@ -384,6 +432,10 @@ kit.call("start", {}, function(told, err)
 	for name, value in told.kept do
 		S.kept[name] = value
 	end
+	-- A view the kit cannot draw is not on offer: the tiles are new (`ui.tiles`).
+	commands.available.columns = true
+	commands.available.tree = true
+	commands.available.icons = kit.carries("ui.tiles")
 	nav.open(told.dir, "again")
 	return true
 end)
@@ -391,6 +443,8 @@ end)
 return {
 	render = render,
 	settle = function()
+		-- The page was laid out: the tiles that were made are the ones in view, and they say whose picture they want.
+		thumbs.ask()
 		return u:settle() or preview.settle()
 	end,
 	handle = handle,

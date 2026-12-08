@@ -52,7 +52,9 @@ local function git_cell(item)
 	return box
 end
 
-local function row_of(columns)
+-- What makes a row of the list: the icon of the kind, the name, git's word and the `columns` (none in the columns
+-- view, where a folder says it goes on with an arrow).
+local function row_of(columns, arrows)
 	local seconds, offset = kit.wall()
 	return function(item, _, _)
 		local kind = kinds.of(item)
@@ -64,6 +66,9 @@ local function row_of(columns)
 			line:child(b.text("ignored"):color("quiet"):text_size(11):no_shrink())
 		end
 		line:child(git_cell(item))
+		if arrows and item.dir then
+			line:child(kit.icon("chevron-right", 12, "quiet"))
+		end
 		for _, column in columns do
 			local words = ""
 			if column.key == "modified" then
@@ -125,28 +130,35 @@ local function empty(words, more)
 	return box
 end
 
--- The list of the folder that is open, `room` points wide.
-function list.view(room)
+-- What is said where the folder has no name to show: the filter finds none, only hidden names, or nothing.
+function list.empty()
+	if S.here.filter ~= "" then
+		return empty("No name has \u{201C}" .. S.here.filter .. "\u{201D}", "Esc clears the filter")
+	elseif S.here.all > S.here.visible then
+		return empty("This folder has only hidden names", "Show them with " .. (act.label("hidden") or "the commands"))
+	end
+	return empty("This folder is empty")
+end
+
+list.row_of = row_of
+
+-- The list of the folder that is open, `room` points wide. `compact` is the one of the columns' view: no head, no
+-- columns of the list.
+function list.view(room, compact)
 	if S.failure ~= nil and S.here == nil then
 		return empty("This folder did not open", S.failure.words)
 	end
 	if S.here == nil then
 		return b.div():grow(1):col():items_center():justify_center():child(u:spinner(20))
 	end
-	local columns = shown(room)
+	local columns = compact and {} or shown(room)
 	local box = b.div():col():grow(1):min_w(0):min_h(0)
-	box:child(head(columns))
-	box:child(b.div():h(1):w_full():no_shrink():bg("border"))
+	if not compact then
+		box:child(head(columns))
+		box:child(b.div():h(1):w_full():no_shrink():bg("border"))
+	end
 	if S.here.total == 0 then
-		if S.here.filter ~= "" then
-			box:child(empty("No name has \u{201C}" .. S.here.filter .. "\u{201D}", "Esc clears the filter"))
-		elseif S.here.all > S.here.visible then
-			box:child(
-				empty("This folder has only hidden names", "Show them with " .. (act.label("hidden") or "the commands"))
-			)
-		else
-			box:child(empty("This folder is empty"))
-		end
+		box:child(list.empty())
 		return box
 	end
 	box:child(u:list(LIST, {
@@ -154,7 +166,7 @@ function list.view(room)
 		count = S.here.total,
 		state = S.list,
 		height = SIZE.row,
-		row = row_of(columns),
+		row = row_of(columns, compact),
 		container_name = "Files",
 		inset = 4,
 		active = true,

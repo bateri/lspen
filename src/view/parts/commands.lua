@@ -5,6 +5,7 @@
 -- keyboard. `when` says whether the command can be done now.
 
 local kit = require("../lib/kit")
+local nav = require("./nav")
 
 local S = kit.S
 
@@ -26,6 +27,25 @@ commands.available = { list = true, columns = false, tree = false, icons = false
 local TABLE = {
 	{ id = "move", title = "Move the cursor", group = "Go", keys = { "up", "down" }, native = true },
 	{ id = "enter", title = "Open the folder", hint = "Open", group = "Go", keys = { "enter" }, native = true },
+	{
+		id = "into",
+		title = "Go into the folder",
+		group = "Go",
+		keys = { "cmd+down" },
+		when = function()
+			local entry = folder() and nav.cursor_entry() or nil
+			return entry ~= nil and entry.dir == true
+		end,
+	},
+	{
+		id = "column_out",
+		title = "Out of the folder",
+		group = "Go",
+		keys = { "left" },
+		native = true,
+		only = "columns",
+	},
+	{ id = "column_in", title = "Into the folder", group = "Go", keys = { "right" }, native = true, only = "columns" },
 	{
 		id = "back",
 		title = "Back",

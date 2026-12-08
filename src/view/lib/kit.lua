@@ -25,7 +25,15 @@ local S = {
 	-- The names of the folder as it is shown, by their place in it (a window of them is read at a time):
 	-- { key = name, name =, dir =, size =, modified =, git =, ... }. `reading` is the windows asked for.
 	items = {},
+	by_name = {},
 	reading = {},
+	-- What the views that go into a folder hold: the names of the folders opened in the tree and on the way to the one
+	-- that is open (the columns), by path; the tree's own state; the small pictures the program made, by path.
+	kids = {},
+	tree = { expanded = {}, cursor = nil, marks = {} },
+	thumbs = {},
+	-- Counts what the views build their items from: what changes, a view builds its items again.
+	version = 0,
 	-- The list's own state (the cursor's name and the marks) and the field the person filters by.
 	list = { cursor = nil, marks = {}, anchor = nil, target = nil },
 	filter = { value = "" },
@@ -171,6 +179,22 @@ local function forget_pressables()
 	pressables = {}
 end
 
+-- Whether the kit that draws the page has a thing, by the name `pencere.has` knows it by (a kit older than the page
+-- has no `has` at all, which is as good as false). The program may say, in what `start` answers, which names the
+-- page is to act as if the kit lacked (`without`): how a test of the page makes an older terminal.
+local function carries(name)
+	local boot = S.boot
+	if boot ~= nil and boot.without ~= nil then
+		for _, lacking in boot.without do
+			if lacking == name then
+				return false
+			end
+		end
+	end
+	local has = b.has
+	return has ~= nil and has(name) == true
+end
+
 -- The time of day, as the host says it: Unix seconds and how far the person's time is ahead of UTC.
 local function wall()
 	local seconds, offset = b.time.wall()
@@ -203,6 +227,7 @@ return {
 	start_toasts = start_toasts,
 	said = said,
 	wall = wall,
+	carries = carries,
 	pressable = pressable,
 	pressed = pressed,
 	forget_pressables = forget_pressables,

@@ -43,7 +43,7 @@ local function group(name)
 	local box = b.div():id("help/group/" .. name):col():gap(4):mb(14)
 	box:child(b.text(string.upper(name)):text_size(11.5):color("dim"))
 	for _, command in commands.all() do
-		if command.group == name and command.keys ~= nil then
+		if command.group == name and command.keys ~= nil and (command.only == nil or command.only == S.kept.view) then
 			box:child(line(command))
 		end
 	end
