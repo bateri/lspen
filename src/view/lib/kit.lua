@@ -1,0 +1,209 @@
+-- What every part of the page shares: the kit's builders, the one context of the library (`u`), the page's state,
+-- the reply that what the page does is gathered into, and the few pieces the page is made of more than once (an
+-- icon, a note that comes and goes). The program holds the folder; the page holds the names it is showing.
+
+local keys = require("@pencere/keys")
+local lib = require("@pencere/ui")
+
+local b = pencere
+local u = lib.new({ density = "compact" })
+
+-- The page's state, in one place, so that `render` is a function of it.
+local S = {
+	now = 0,
+	width = 1000,
+	height = 700,
+	-- What `start` said (the machine, the home folder and where to start), and why there is none.
+	boot = nil,
+	boot_error = nil,
+	-- What lspen remembers: the view, the side and the preview, the sort and the hidden names.
+	kept = { view = "list", side = true, preview = true, hidden = false, sort = "name", desc = false, recent = {} },
+	-- The folder that is open as the program told it: { dir =, up =, total =, all =, git =, sort =, ... }, and why a
+	-- folder could not be opened.
+	here = nil,
+	failure = nil,
+	-- The names of the folder as it is shown, by their place in it (a window of them is read at a time):
+	-- { key = name, name =, dir =, size =, modified =, git =, ... }. `reading` is the windows asked for.
+	items = {},
+	reading = {},
+	-- The list's own state (the cursor's name and the marks) and the field the person filters by.
+	list = { cursor = nil, marks = {}, anchor = nil, target = nil },
+	filter = { value = "" },
+	-- Where the person has been: the folders to go back to and to go forward to.
+	back = {},
+	forward = {},
+	-- The places, projects and the disk, once the program told them.
+	places = nil,
+	-- What is over the page: "palette" or "help".
+	overlay = nil,
+	toasts = {},
+	-- Whether the places and the preview are on the page, as the room allows (what the person switched on may not fit).
+	side_on = true,
+	preview_on = nil,
+}
+
+-- The name of the list of the folder: where the keyboard is when nothing else has it.
+local LIST = "files"
+
+local SIZE = {
+	bar = 44,
+	status = 28,
+	row = 28,
+	side = 208,
+	preview = 340,
+	-- The room the list keeps at the least, points: the preview goes first where it is short, then the places.
+	list = 380,
+	preview_least = 320,
+}
+
+-- --- What the page does is gathered into one reply ---------------------------------------------------------
+
+local gathered = nil
+local askers = {}
+
+local function gather(reply)
+	gathered = b.merge(gathered, reply)
+end
+
+-- What asks of the editors that are made go first in a reply (the languages' colours).
+local function asking(fn)
+	table.insert(askers, fn)
+end
+
+-- The reply of a way into the page: `reply` with what was gathered and what the editors' languages ask.
+local function take(reply)
+	local out = nil
+	for _, ask in askers do
+		out = b.merge(out, ask())
+	end
+	out = b.merge(out, gathered)
+	gathered = nil
+	return b.merge(out, reply)
+end
+
+-- Asks the program to do `method`; `done(result, err)` is called with its answer (`err` is { code =, message = }),
+-- and what it gathered goes out with that answer's reply. Gives what `pencere.call` gives, to cancel it with.
+local function call(method, params, done)
+	return b.call(method, params, function(result, err)
+		local reply = nil
+		if done then
+			reply = done(result, err)
+		end
+		return take(reply == nil and true or reply)
+	end)
+end
+
+-- Runs `fn` `seconds` from now; what it gathers goes out with the wake's reply.
+local function after(seconds, fn)
+	return b.time.after(seconds, function()
+		local reply = fn()
+		return take(reply == nil and true or reply)
+	end)
+end
+
+-- --- Words and pieces --------------------------------------------------------------------------------------
+
+-- One of the pictures of src/assets/icons (Tabler's, MIT), `size` points, in a colour of the theme.
+local function icon(name, size, color)
+	size = size or 16
+	return b.image("assets/icons/" .. name .. ".svg"):size(size, size):tint(color or "dim"):no_shrink()
+end
+
+-- The keys of a command as the host's keyboard writes them (`@pencere/keys`: "cmd+shift+k" is "⇧⌘K" on a Mac).
+local function keys_of(spec)
+	if type(spec) == "table" then
+		spec = spec[1]
+	end
+	return spec ~= nil and keys.label(spec) or nil
+end
+
+-- What is said for a moment: the library's toasts. The kit's `pencere.time.now()` is the time the host last gave the
+-- page, which a page left idle is far behind (a toast made then would have run out when it is drawn), so the toast
+-- has no end until it is drawn, and its seconds run from that frame (`start_toasts`).
+local function toast(words, tone, seconds)
+	local item = lib.toast(S.toasts, words, tone, 0)
+	item.lasts = seconds or 4
+	gather(true)
+	return item
+end
+
+local function start_toasts(now)
+	for _, item in S.toasts do
+		if item.lasts ~= nil then
+			item.at, item.lasts = now + item.lasts, nil
+		end
+	end
+end
+
+-- The words of a failure of the program, for a person.
+local function said(err)
+	if err == nil then
+		return ""
+	elseif err.code == "not-found" then
+		return "It is not there any more."
+	elseif err.code == "denied" then
+		return "You may not open that."
+	elseif err.code == "not-a-directory" then
+		return "That is not a folder."
+	end
+	return err.message or err.code or "It failed."
+end
+
+-- The elements of the page that are pressed with the pointer and have no component of the library's (a header of a
+-- column, a place in the side): what a press that comes up on the same one does, by the name of the element, made as
+-- the page is drawn.
+local pressables = {}
+
+-- Makes `element` (named `id` by the caller) a thing that is pressed: `fn` is done when the left button goes down and
+-- comes up on it, and its words are `label` to a screen reader.
+local function pressable(element, id, label, fn)
+	pressables[id] = fn
+	return element:press(id):role("button"):label(label)
+end
+
+-- What a press that came up on the element `id` does, or nil.
+local function pressed(id)
+	return id ~= nil and pressables[id] or nil
+end
+
+-- The page is drawn again: what it made pressable is made again.
+local function forget_pressables()
+	pressables = {}
+end
+
+-- The time of day, as the host says it: Unix seconds and how far the person's time is ahead of UTC.
+local function wall()
+	local seconds, offset = b.time.wall()
+	if type(seconds) == "table" then
+		return seconds.seconds or seconds.unix or 0, seconds.offset or 0
+	end
+	return seconds or 0, offset or 0
+end
+
+-- The actions of the page, by name, filled by the parts that do them: a part calls another's action through
+-- here, so that no two parts require each other.
+local act = {}
+
+return {
+	b = b,
+	u = u,
+	lib = lib,
+	S = S,
+	SIZE = SIZE,
+	LIST = LIST,
+	act = act,
+	gather = gather,
+	asking = asking,
+	take = take,
+	call = call,
+	after = after,
+	icon = icon,
+	keys_of = keys_of,
+	toast = toast,
+	start_toasts = start_toasts,
+	said = said,
+	wall = wall,
+	pressable = pressable,
+	pressed = pressed,
+	forget_pressables = forget_pressables,
+}

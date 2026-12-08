@@ -1,0 +1,255 @@
+-- What the page may ask of the program, and the state those calls share: the folder that is open, how it is
+-- ordered and what is left out of it, and what lspen remembers. The page holds none of the folder but the
+-- names it is showing: it asks for a window of them as the person scrolls.
+-- The sentences, fields and failures of every call are in docs/calls.md.
+
+local pencere = require("@pencere")
+local fs, path, schema, text = pencere.fs, pencere.path, pencere.schema, pencere.text
+local folder = require("folder")
+local places = require("places")
+local preview = require("preview")
+local settings = require("settings")
+local watch = require("watch")
+
+local calls = {}
+
+-- How many names a window has, at most, and how many `open` and `arrange` tell at once.
+local WINDOW = 600
+local FIRST = 300
+
+type Open = {
+	dir: string,
+	all: { folder.Entry },
+	shown: { folder.Entry },
+	status: any,
+}
+
+local function failure(code: string, message: string)
+	return pencere.failure(code, message)
+end
+
+-- Makes the calls and the topic of a program that remembers its settings in `options.config` (the app's
+-- own folder of them where none is given) and starts in `options.start` (the home folder where none is).
+function calls.new(options: { config: string?, start: string? }?)
+	local given = options or {}
+	local config = given.config
+	if config == nil then
+		local ok, dir = pcall(pencere.app.dir, "config")
+		config = ok and dir or nil
+	end
+	local state = {
+		kept = settings.load(config),
+		open = nil :: Open?,
+		filter = "",
+		start = given.start ~= nil and path.normalize(path.absolute(path.expand(given.start) or given.start)) or nil,
+	}
+
+	-- The folder `given` names, made absolute: `~` is the home folder and a name without a path is below
+	-- the folder that is open.
+	local function resolve(wire: string): string
+		local raw = text.from_wire(wire)
+		local expanded = path.expand(raw) or raw
+		local base = state.open ~= nil and state.open.dir or fs.cwd()
+		return path.normalize(path.is_absolute(expanded) and expanded or path.join(base, expanded))
+	end
+
+	local function how(): folder.Arrange
+		return {
+			sort = state.kept.sort,
+			desc = state.kept.desc,
+			hidden = state.kept.hidden,
+			filter = state.filter,
+		}
+	end
+
+	local function opened(): Open
+		local open = state.open
+		if open == nil then
+			error(failure("invalid", "No folder is open."))
+		end
+		return open
+	end
+
+	-- What the page is told of the open folder, with the window of names that starts at `first`, moved to
+	-- hold the name `keep` where it is not in it.
+	local function told(first: number, keep: string?): any
+		local open = opened()
+		local at = nil
+		if keep ~= nil then
+			for index, entry in open.shown do
+				if entry.name == keep then
+					at = index
+					break
+				end
+			end
+			if at ~= nil and at > first + FIRST - 1 then
+				first = math.max(at - FIRST // 2, 1)
+			end
+		end
+		local up = path.dirname(open.dir)
+		local status = open.status
+		-- How many names the folder has that are not left out for being hidden: what a filter narrows.
+		local visible = 0
+		for _, entry in open.all do
+			if state.kept.hidden or not entry.hidden then
+				visible += 1
+			end
+		end
+		return {
+			dir = text.to_wire(open.dir),
+			up = up ~= open.dir and text.to_wire(up) or nil,
+			total = #open.shown,
+			all = #open.all,
+			visible = visible,
+			first = first,
+			at = at,
+			entries = folder.wire(open.shown, first, first + FIRST - 1),
+			git = status ~= nil and {
+				branch = status.branch,
+				ahead = status.ahead,
+				behind = status.behind,
+				changed = status.changed,
+			} or nil,
+			sort = state.kept.sort,
+			desc = state.kept.desc,
+			hidden = state.kept.hidden,
+			filter = state.filter,
+		}
+	end
+
+	local function read(dir: string)
+		local all, status = folder.read(dir)
+		state.open = { dir = dir, all = all, shown = folder.arrange(all, how()), status = status }
+	end
+
+	local served = {}
+
+	-- The first thing the page asks: where it is, what machine it is on, and what lspen remembers.
+	served.start = {
+		run = function(_: any)
+			local home = pencere.os.home()
+			local dir = (state.open ~= nil and state.open.dir) or state.start or home or fs.cwd()
+			return {
+				dir = text.to_wire(dir),
+				home = home ~= nil and text.to_wire(home) or nil,
+				host = pencere.os.hostname(),
+				user = pencere.os.username(),
+				remote = pencere.env.get("SSH_CONNECTION") ~= nil,
+				kept = state.kept,
+			}
+		end,
+	}
+
+	-- Opens a folder: the names are read again, git's word with them, and the filter is cleared.
+	served.open = {
+		params = schema.object({ dir = schema.string(), keep = schema.optional(schema.string()) }),
+		run = function(p: any)
+			local dir = resolve(p.dir)
+			preview.release()
+			state.filter = ""
+			read(dir)
+			settings.remember(state.kept, dir)
+			settings.save(state.kept, config)
+			return told(1, p.keep)
+		end,
+	}
+
+	-- The same folder, read again (it changed), with the name `keep` kept in view.
+	served.refresh = {
+		params = schema.object({ keep = schema.optional(schema.string()) }),
+		run = function(p: any)
+			read(opened().dir)
+			return told(1, p.keep)
+		end,
+	}
+
+	-- A window of the names that are shown, from `first` to `last`.
+	served.window = {
+		params = schema.object({ first = schema.integer({ min = 1 }), last = schema.integer({ min = 1 }) }),
+		run = function(p: any)
+			local open = opened()
+			local last = math.min(p.last, p.first + WINDOW - 1)
+			return { first = p.first, entries = folder.wire(open.shown, p.first, last), total = #open.shown }
+		end,
+	}
+
+	-- How the names are ordered and which are left out: the sort and its direction, whether hidden names are
+	-- shown, and the filter. What is said is kept; `keep` is the name the cursor is on.
+	served.arrange = {
+		params = schema.object({
+			sort = schema.optional(schema.enum({ "name", "modified", "size", "kind" })),
+			desc = schema.optional(schema.boolean),
+			hidden = schema.optional(schema.boolean),
+			filter = schema.optional(schema.string()),
+			keep = schema.optional(schema.string()),
+		}),
+		run = function(p: any)
+			local open = opened()
+			if p.sort ~= nil then
+				state.kept.sort = p.sort
+			end
+			if p.desc ~= nil then
+				state.kept.desc = p.desc
+			end
+			if p.hidden ~= nil then
+				state.kept.hidden = p.hidden
+			end
+			if p.filter ~= nil then
+				state.filter = text.from_wire(p.filter)
+			end
+			open.shown = folder.arrange(open.all, how())
+			settings.save(state.kept, config)
+			return told(1, p.keep)
+		end,
+	}
+
+	-- The file the cursor is on, for the preview.
+	served.preview = {
+		params = schema.object({ path = schema.string() }),
+		cancel = true,
+		run = function(p: any)
+			return preview.of(text.from_wire(p.path))
+		end,
+	}
+
+	-- No preview: what the view held for it is let go.
+	served.unpreview = {
+		run = function(_: any)
+			preview.release()
+			return {}
+		end,
+	}
+
+	-- The places, the projects and the disk.
+	served.places = {
+		run = function(_: any)
+			local open = state.open
+			return places.list(open ~= nil and open.dir or fs.cwd(), state.kept.recent)
+		end,
+	}
+
+	-- What lspen remembers of the way it is shown: the view, the side and the preview.
+	served.remember = {
+		params = schema.object({
+			view = schema.optional(schema.enum({ "list", "columns", "tree", "icons" })),
+			side = schema.optional(schema.boolean),
+			preview = schema.optional(schema.boolean),
+		}),
+		run = function(p: any)
+			for _, name in { "view", "side", "preview" } do
+				if p[name] ~= nil then
+					state.kept[name] = p[name]
+				end
+			end
+			settings.save(state.kept, config)
+			return {}
+		end,
+	}
+
+	return {
+		calls = served,
+		topics = { changes = { params = schema.object({ dir = schema.string() }), run = watch.run } },
+	}
+end
+
+return calls

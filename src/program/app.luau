@@ -1,40 +1,28 @@
--- lspen: the program. It runs in the terminal pane and shows the view of src/view/ there:
--- `serve` told no view shows what that directory has, here page.lua. Pictures are src/assets/,
--- whose files the page and `icon =` name as "assets/…". `pencere dev` runs it and runs it again
--- when a file changes; `pencere build` makes one file of it, dist/lspen.
+-- lspen: the program. It runs in the terminal pane, on the machine the pane is on (this one, or a server
+-- over ssh), and shows the view of src/view/ there. It knows the folders and the files; the view draws them.
+--
+--   lspen [DIR]    the folder to start in (the home folder where none is given)
+--
+-- This file is the entry and nothing more: it reads the command line and serves the calls (calls.luau) and the
+-- topic of what changed in the folder (watch.luau). The sentences of both are docs/calls.md.
 
 local pencere = require("@pencere")
-local time = pencere.time
+local calls = require("calls")
 
-local outcome = pencere.serve {
+local read = pencere.args.parse({
+	usage = "lspen [DIR]",
+	help = "A file browser in the pane: the folders and files of this machine.",
+})
+local app = calls.new({ start = read.positionals[1] })
+
+local outcome = pencere.serve({
 	title = "lspen",
-
-	-- What the view asks for, once: a function that answers, or raises `{ code =, message = }`.
-	calls = {
-		hello = function(params)
-			return { message = "Hello, " .. (params.name or "world") .. "!" }
-		end,
-	},
-
-	-- What the view listens to as it changes: the function starts feeding `sub`, and says how to stop.
-	topics = {
-		clock = function(_, sub)
-			local timer = time.every(1, function()
-				sub:push({ now = time.now() })
-			end)
-			sub:on_end(function()
-				timer:cancel()
-			end)
-			sub:push({ now = time.now() })
-		end,
-	},
-
-	-- Where the page cannot be shown at all (no terminal, or the app was built with
-	-- `pencere build --no-terminal`): say it in text.
+	calls = app.calls,
+	topics = app.topics,
 	fallback = function()
-		pencere.io.write("lspen: this terminal shows no views, so here is the text.\nHello, world!\n")
+		pencere.io.write("lspen: this terminal shows no views.\n")
 	end,
-}
+})
 
 -- After the view: ⌃C ends the app with the status a shell gives it.
 pencere.exit(outcome.status)

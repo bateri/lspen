@@ -1,2 +1,5 @@
+dist/
 .pencere/
-/dist/
+.scratch/
+.DS_Store
+.cache/

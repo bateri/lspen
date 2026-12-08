@@ -1,0 +1,176 @@
+-- The commands of the page, once: the id, the title, the group and the keys each has. The palette (F1), the card
+-- of keys (⌘?) and the menu of a right click are made of this table, and so is the host's list of commands, so
+-- that a key is written in one place. `native` are the keys the page reads itself from the keyboard (the list's
+-- cursor): they are listed and shown, but not given to the host, which would take them from a field that has the
+-- keyboard. `when` says whether the command can be done now.
+
+local kit = require("../lib/kit")
+
+local S = kit.S
+
+local commands = {}
+
+local function folder()
+	return S.here ~= nil and S.boot ~= nil and S.overlay == nil
+end
+
+local function has_view(name)
+	return function()
+		return folder() and commands.available[name] == true
+	end
+end
+
+-- The views that can be shown now: the others are in the table and not on offer.
+commands.available = { list = true, columns = false, tree = false, icons = false }
+
+local TABLE = {
+	{ id = "move", title = "Move the cursor", group = "Go", keys = { "up", "down" }, native = true },
+	{ id = "enter", title = "Open the folder", hint = "Open", group = "Go", keys = { "enter" }, native = true },
+	{
+		id = "back",
+		title = "Back",
+		group = "Go",
+		keys = { "cmd+left" },
+		when = function()
+			return folder() and #S.back > 0
+		end,
+	},
+	{
+		id = "forward",
+		title = "Forward",
+		group = "Go",
+		keys = { "cmd+right" },
+		when = function()
+			return folder() and #S.forward > 0
+		end,
+	},
+	{
+		id = "up",
+		title = "Enclosing folder",
+		group = "Go",
+		keys = { "cmd+up" },
+		when = function()
+			return folder() and S.here.up ~= nil
+		end,
+	},
+	{ id = "places", title = "Go to a place", group = "Go", keys = { "cmd+g" }, when = folder },
+	{
+		id = "home",
+		title = "Home folder",
+		group = "Go",
+		keys = { "cmd+shift+h" },
+		when = function()
+			return folder() and S.boot.home ~= nil
+		end,
+	},
+	{ id = "refresh", title = "Read the folder again", group = "Go", keys = { "cmd+r" }, when = folder },
+	{ id = "view_list", title = "Show as a list", group = "View", when = has_view("list") },
+	{ id = "view_columns", title = "Show as columns", group = "View", when = has_view("columns") },
+	{ id = "view_tree", title = "Show as a tree", group = "View", when = has_view("tree") },
+	{ id = "view_icons", title = "Show as icons", group = "View", when = has_view("icons") },
+	{ id = "side", title = "Show or hide the places", group = "View", keys = { "cmd+b" }, when = folder },
+	{ id = "preview", title = "Show or hide the preview", group = "View", keys = { "cmd+shift+v" }, when = folder },
+	{ id = "hidden", title = "Show or hide hidden names", group = "View", keys = { "cmd+shift+i" }, when = folder },
+	{ id = "sort_name", title = "Sort by name", group = "Sort", when = folder },
+	{ id = "sort_modified", title = "Sort by date modified", group = "Sort", when = folder },
+	{ id = "sort_size", title = "Sort by size", group = "Sort", when = folder },
+	{ id = "sort_kind", title = "Sort by kind", group = "Sort", when = folder },
+	{ id = "filter", title = "Filter by name", group = "Find", keys = { "cmd+f" }, when = folder },
+	{
+		id = "pdf_next",
+		title = "Next page of the PDF",
+		group = "Preview",
+		keys = { "cmd+shift+down" },
+		when = function()
+			return folder() and commands.pdf_page(1)
+		end,
+	},
+	{
+		id = "pdf_previous",
+		title = "Previous page of the PDF",
+		group = "Preview",
+		keys = { "cmd+shift+up" },
+		when = function()
+			return folder() and commands.pdf_page(-1)
+		end,
+	},
+	{ id = "palette", title = "Commands", hint = "Commands", group = "Help", keys = { "f1" }, global = true },
+	{
+		id = "help",
+		title = "Keys",
+		hint = "Keys",
+		group = "Help",
+		keys = { "cmd+?" },
+		when = function()
+			return S.boot ~= nil
+		end,
+	},
+}
+
+-- Whether the PDF in the preview has a page `by` pages from the one shown (set by the preview).
+commands.pdf_page = function(_)
+	return false
+end
+
+function commands.all()
+	return TABLE
+end
+
+function commands.get(id)
+	for _, command in TABLE do
+		if command.id == id then
+			return command
+		end
+	end
+	return nil
+end
+
+-- The words of the first key of `id`, or nil.
+function commands.first(id)
+	local command = commands.get(id)
+	return command ~= nil and command.keys ~= nil and command.keys[1] or nil
+end
+
+-- The first key of `id` as this keyboard writes it.
+function commands.label(id)
+	local first = commands.first(id)
+	return first ~= nil and kit.keys_of(first) or nil
+end
+
+-- Whether `command` can be done now.
+function commands.enabled(command)
+	return command.when == nil or command.when() == true
+end
+
+-- The list for the library's `ui.commands`: what the host is given.
+function commands.for_library()
+	local out = {}
+	for _, command in TABLE do
+		if not command.native then
+			out[#out + 1] = {
+				id = command.id,
+				title = command.title,
+				group = command.group,
+				keys = command.keys,
+				global = command.global,
+				when = function()
+					return commands.enabled(command)
+				end,
+			}
+		end
+	end
+	return out
+end
+
+-- The commands that can be done now and are not the cursor's keys, as the items of the palette.
+function commands.items()
+	local items = {}
+	for _, command in TABLE do
+		if not command.native and commands.enabled(command) then
+			items[#items + 1] = { key = command.id, title = command.title, hint = command.group, keys = command.keys }
+		end
+	end
+	return items
+end
+
+return commands
