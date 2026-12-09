@@ -28,8 +28,9 @@ previous one did.
   it a copy, and a place, a project, a part of the path or a folder of a column before the open one takes them, files
   from another program too; tree icons are the colour of their kind.
 - **Dragging files out.** Drag a file, or the files you marked, onto Finder, Mail or any program that takes files and
-  they are written there as the files they are, under their own names, from this computer or from a server; what is in the
-  pane stays where it was. A folder is still typed as its path in a terminal pane.
+  they are written there as the files they are, up to 64 at a time, from this computer or from a server; what is in the
+  pane stays where it was, and a name keeps its own but for a dot it begins with. A folder or a link is not a file
+  there: onto a terminal pane they are typed as their paths, as they were.
 - **Dropping files in.** Files dragged in from another program go into the folder they come down on, or the open one.
 - **The trash, new folders and names.** `⌘⌫` moves names to the trash, `⌥⌘N` makes a folder and `F2` renames.
 - **Open elsewhere.** `Enter` opens a file (in textpen beside the pane in bateri, in `$EDITOR`, or the system's own

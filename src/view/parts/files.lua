@@ -121,6 +121,7 @@ local function files_of(paths)
 			and #said < MOST_FILES
 			and #entry.name <= LONGEST_NAME
 			and carriable(entry.name)
+			and type(entry.size) == "number"
 		then
 			said[#said + 1] = { name = entry.name, size = math.floor(entry.size) }
 			where[#where + 1] = path
@@ -129,41 +130,28 @@ local function files_of(paths)
 	return said, where
 end
 
--- Where the files are that the drag of a name says, by the path of the name: an application asks for them after the
--- drop, by their number, and the page is told which drag it is by the name's element. Kept apart from a name's entry,
--- which the folder being read again makes a new one of.
-local dragged, dragged_count = {}, 0
-
 -- What a drag of the name at `where` carries out of the view: the names marked, where it is one of them, else itself.
--- A terminal is given the line of all of them; an application that takes files is given the plain files among them, which
--- it is never given as words.
+-- A terminal is given the line of all of them; an application that takes files is given the plain files among them
+-- (where the kit has them), which it is never given as words.
 local group = nil
 function files.carry_of(where, marked_here)
-	local line, said, paths = nil, nil, nil
+	local line, said = nil, nil
 	if marked_here then
 		if group == nil then
 			local marked = files.marked()
-			local files_said, files_at = files_of(marked)
-			group = { line = files.line_of(marked), said = files_said, paths = files_at }
+			group = { line = files.line_of(marked), said = (files_of(marked)) }
 		end
-		line, said, paths = group.line, group.said, group.paths
+		line, said = group.line, group.said
 	else
 		line = files.line_of({ where })
-		said, paths = files_of({ where })
+		said = (files_of({ where }))
 	end
 	if line == nil then
 		return nil
 	end
-	if #said == 0 then
+	if #said == 0 or not kit.carries("element.carry_files") then
 		return { text = line }
 	end
-	if dragged_count > 4000 then
-		dragged, dragged_count = {}, 0
-	end
-	if dragged[where] == nil then
-		dragged_count += 1
-	end
-	dragged[where] = paths
 	return { text = line, files = said }
 end
 
@@ -541,28 +529,86 @@ function files.saving(event)
 	return true
 end
 
+-- What the person dragged out when the drag ended, as the page had it then: the names that were marked and, of them,
+-- the plain files in the order they were said. An application asks for the files after the drag is over and the page
+-- may be made again by then (a name that was marked is gone, the folder was read again), so the files are what they
+-- were at the end of the drag, which is what the application was given.
+local ended = nil
+
+local function drag_state()
+	local marked = files.marked()
+	local set = {}
+	for _, where in marked do
+		set[where] = true
+	end
+	local _, paths = files_of(marked)
+	return { set = set, paths = paths }
+end
+
+-- The system's drag of what the page said it carries is over.
+function files.carried(event)
+	ended = event.done ~= false and drag_state() or nil
+	return true
+end
+
 -- What became of each file an application asked for, by the element and the number of the file: the page is told again,
 -- with no place, of one the person gave up, and what the program says of that one after is not an error to show.
 local delivered = {}
 
--- A name as it is where the host and the page may have cut it differently: what the host gives a file drops the dots and
--- the spaces at its start and the spaces at its end (`.zshrc` is `zshrc`).
-local function plain(name)
-	local last = string.match(name, "[^\\]*$")
-	return (string.gsub(string.gsub(last, "^[%s%.]+", ""), "%s+$", ""))
+-- What the host drops from the two ends of the name of a file (the dots and the spaces at the start, the spaces at the
+-- end: `.zshrc` is `zshrc`): the spaces are those of Unicode, which a Lua `%s` is not.
+local SPACES = {
+	"[%s]",
+	"\194[\133\160]",
+	"\225\154\128",
+	"\226\128[\128-\138\168\169\175]",
+	"\226\129\159",
+	"\227\128\128",
+}
+
+local function strip(name, at_start)
+	local patterns = {}
+	for _, pattern in SPACES do
+		patterns[#patterns + 1] = at_start and "^" .. pattern or pattern .. "$"
+	end
+	if at_start then
+		patterns[#patterns + 1] = "^%."
+	end
+	local going = true
+	while going do
+		going = false
+		for _, pattern in patterns do
+			local rest, count = string.gsub(name, pattern, "", 1)
+			if count > 0 then
+				name, going = rest, true
+			end
+		end
+	end
+	return name
 end
 
--- The path the file an application asks for was said to be: the drag of the element has its files in the order it said
--- them. What the page says now may be other than what it said when the drag began (a name that was marked is gone, the
--- folder was read again), so a file is only sent where it has the name the application was given.
+-- A name as the host and the page may have cut it differently.
+local function plain(name)
+	return strip(strip(string.match(name, "[^\\]*$"), true), false)
+end
+
+-- The path the file an application asks for was said to be: the files of the drag are in the order they were said,
+-- by the name of the row that was dragged (its path, or its name in the open folder), and a file is only sent where it has
+-- the name the application was given.
 local function delivery_path(event)
 	local part = u:part_of(event.carry)
-	if part == nil or part.key == nil or S.here == nil then
+	if part == nil or part.key == nil or S.here == nil or event.name == nil then
 		return nil
 	end
-	local at = dragged[part.key] or dragged[path_of(part.key)]
-	local path = at ~= nil and at[event.index] or nil
-	if path == nil or event.name == nil then
+	local where = string.sub(part.key, 1, 1) == "/" and part.key or path_of(part.key)
+	local state = ended or drag_state()
+	local paths = state.paths
+	if not state.set[where] then
+		local _, single = files_of({ where })
+		paths = single
+	end
+	local path = paths[event.index]
+	if path == nil then
 		return nil
 	end
 	local name = string.match(path, "[^/]+$")

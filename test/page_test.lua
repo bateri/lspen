@@ -1206,18 +1206,68 @@ test("a file that could not be written is told, and one the person gave up is no
 	assert(not page:says("could not be sent"), "the file that was given up is not told as a failure")
 end)
 
-test("a file is only sent where it is the one the application was given, whatever the marks became", function()
+test("the files an application is sent are the ones the drag ended with, whatever the marks became after", function()
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")
 	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
 	page:finish_carry(true)
 	-- The marks changed after the drag was let go (main.rs is not marked now, notes.md is): the second of the drag is
-	-- still main.rs for the application, and the page does not send another file in its place.
+	-- still main.rs for the application.
 	mark(page, "main.rs", "notes.md")
 	local into = test.temp_dir()
 	page:deliver(2, into)
-	says(page, "That file could not be sent")
-	expect(#page:calls("deliver")):to_be(0)
+	page:wait_for(function()
+		return #page:calls("deliver") == 1
+	end)
+	expect(page:calls("deliver")[1].params.path):to_be("/home/me/main.rs")
+end)
+
+test(
+	"a file is not sent where it is not the one the application was given, which the marks that changed in the drag did",
+	function()
+		local page = open()
+		mark(page, "archive.pdf", "main.rs")
+		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+		-- The marks changed before the drag was over: the second of the drag the application has is main.rs, and the page
+		-- has notes.md for it. Another file is not sent in its place.
+		mark(page, "main.rs", "notes.md")
+		page:finish_carry(true)
+		local into = test.temp_dir()
+		page:deliver(2, into)
+		says(page, "That file could not be sent")
+		expect(#page:calls("deliver")):to_be(0)
+	end
+)
+
+test("a name that begins with a dot is given to the application without it, and is sent all the same", function()
+	local files = tree()
+	table.insert(files["/home/me"], { name = ".rc", size = 4, modified = 1 })
+	local page = open({ files = files })
+	expect(page):to_say(".rc")
+	page:get_by_id("files/row/.rc"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local placed = page:deliver(1, test.temp_dir())
+	expect(placed.name):to_be("rc")
+	page:wait_for(function()
+		return #page:calls("deliver") == 1
+	end)
+	expect(page:calls("deliver")[1].params.path):to_be("/home/me/.rc")
+end)
+
+test("a kit that cannot carry files says the words of a drag as it did, and does not fall", function()
+	local made = program()
+	local start = made.calls.start
+	made.calls.start = function()
+		local told = start()
+		told.without = { "element.carry_files" }
+		return told
+	end
+	local page = test.open({ calls = made.calls, size = { 1100, 700 } })
+	expect(page):to_say("archive.pdf")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	local carried = page:carries()[1]
+	expect(carried.text):to_be("'/home/me/archive.pdf'")
+	expect(carried.files):to_be_nil()
 end)
 
 test("a new folder and a new name are asked of the person, and the program makes them", function()
