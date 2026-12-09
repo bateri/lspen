@@ -21,6 +21,16 @@ local function join(dir, name)
 end
 nav.join = join
 
+-- The folders on the way to `dir`, each with the name the way goes by in it: { dir = "/home", child = "me" }.
+function nav.way(dir)
+	local out, at = {}, "/"
+	for name in string.gmatch(dir, "[^/]+") do
+		out[#out + 1] = { dir = at, child = name }
+		at = join(at, name)
+	end
+	return out
+end
+
 -- The entry of the wire as a row of the views: its name is its key (the tree's keys are paths: it says its path).
 local function row_of(entry, dir)
 	entry.key = entry.name
@@ -52,10 +62,20 @@ local function take_folder(told)
 	S.version += 1
 	if not same then
 		-- Another folder: what was opened in it, and the small pictures of its files, are of the one left.
-		S.kids = {}
 		S.tree = { expanded = {}, cursor = nil, marks = {} }
 		S.thumbs = {}
 		act.thumbs_reset()
+		-- The names of the folders on the way stay, as the columns before the open folder show them while they are read
+		-- again; the others are let go (what was open in the tree went with it), so that no more is kept than the way.
+		local way = {}
+		for _, step in nav.way(told.dir) do
+			way[step.dir] = true
+		end
+		for dir in S.kids do
+			if not way[dir] then
+				S.kids[dir] = nil
+			end
+		end
 	end
 	S.kept.sort, S.kept.desc, S.kept.hidden = told.sort, told.desc, told.hidden
 	S.filter.value = told.filter
@@ -144,8 +164,18 @@ function nav.sync_cursor(to)
 	end
 end
 
+-- Whether `dir` is one of the folders on the way to the open folder.
+local function on_the_way(dir)
+	for _, step in nav.way(S.here.dir) do
+		if step.dir == dir then
+			return true
+		end
+	end
+	return false
+end
+
 -- The names of the folder `dir` that are not the open one (for the tree and the columns): asked of the program once,
--- and again where `again` says so. `git` asks git's word on them too.
+-- and again where `again` says so. `git` asks git's word on them too. What is shown of it stays until the answer comes.
 local asking = {}
 function nav.children(dir, git, again)
 	if S.here == nil or asking[dir] or (S.kids[dir] ~= nil and not again) then
@@ -155,7 +185,8 @@ function nav.children(dir, git, again)
 	local at = S.here.dir
 	kit.call("children", { dir = dir, git = git }, function(told, err)
 		asking[dir] = nil
-		if S.here == nil or S.here.dir ~= at then
+		-- The answer is of no use once the open folder is another, unless the folder is still on the way to it.
+		if S.here == nil or (S.here.dir ~= at and not on_the_way(dir)) then
 			return true
 		end
 		local kids = { total = 0, entries = {}, by_name = {} }

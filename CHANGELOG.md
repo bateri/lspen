@@ -21,6 +21,7 @@ previous one did.
   it), a tree (a folder opens in place) and icons (a small picture for a picture or a PDF, the kind's icon for the
   rest). The four buttons are always in the same place, and the view you chose is the one lspen opens with next time.
   A terminal older than icons shows that button faint.
+- **Steady columns.** A press in a column leaves the columns before it where they are, with what they show.
 - **Marking, moving and copying.** Mark names in any of the four views (`⌘`-click or the space bar, shift for a range; a
   plain click on another name chooses it alone), drag them onto a folder to move them or onto a terminal pane to type their paths there. `⌘C`, `⌘X` and `⌘V` copy and move too, and `⌘Z` takes the last change back.
   A name that is taken is never written over without asking.

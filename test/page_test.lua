@@ -39,6 +39,8 @@ end
 
 -- A stand-in program: the calls of docs/calls.md over `files`, each a function of its params. `told` gives what the
 -- real program would give of the folder that is open. `options.preview` is what the call `preview` answers by name.
+-- The calls named in `options.hold` are not answered of themselves: each waits for the test to answer it (`answer_all`),
+-- and the stand-in's own answer is in `held`, to answer it with.
 local function program(options)
 	options = options or {}
 	local files = options.files or tree()
@@ -350,13 +352,41 @@ local function program(options)
 		end
 		return {}
 	end
-	return { calls = calls, state = state, files = files }
+	local held = {}
+	for _, method in ipairs(options.hold or {}) do
+		held[method] = calls[method]
+		calls[method] = nil
+	end
+	return { calls = calls, state = state, files = files, held = held }
 end
 
 local function open(options)
 	local made = program(options)
 	local page = test.open({ calls = made.calls, size = options and options.size or { 1100, 700 } })
 	return page, made
+end
+
+-- The calls of `method` that wait for an answer are answered, the oldest first, as the stand-in would have: how many.
+local function answer_all(page, made, method)
+	local answered = 0
+	for _, call in ipairs(page:calls(method)) do
+		if not call.answered then
+			page:answer(method, made.held[method](call.params))
+			answered += 1
+		end
+	end
+	return answered
+end
+
+-- How many calls of `method` wait for an answer.
+local function waiting(page, method)
+	local count = 0
+	for _, call in ipairs(page:calls(method)) do
+		if not call.answered then
+			count += 1
+		end
+	end
+	return count
 end
 
 local function names_of(page)
@@ -808,6 +838,99 @@ test("a press on a name of a column before opens that folder", function()
 	says(page, "report.txt")
 	page:get_by_role("option", { name = "Projects" }):click()
 	says(page, "This folder is empty")
+end)
+
+-- The tree with a way that is deeper: Documents/a/b.
+local function deeper()
+	local files = tree()
+	table.insert(files["/home/me/Documents"], { name = "a", dir = true, size = 0, modified = 300 })
+	files["/home/me/Documents/a"] = { { name = "b", dir = true, size = 0, modified = 1 } }
+	files["/home/me/Documents/a/b"] = { { name = "x.txt", size = 1, modified = 1 } }
+	return files
+end
+
+-- The rows of the columns before the open folder that the page draws: every id of `ids` has its row.
+local function drawn(page, ids)
+	for _, id in ipairs(ids) do
+		assert(page:get_by_id(id):exists(), id .. " is not drawn")
+	end
+end
+
+test(
+	"a press on a name of a column before leaves the columns on its left as they are while they are read again",
+	function()
+		-- Four columns fit: the three before the open folder and it.
+		local page, made =
+			open({ start = "/home/me/Documents", view = "columns", size = { 1800, 700 }, hold = { "children" } })
+		answer_all(page, made, "children")
+		drawn(page, { "column1/row/home", "column2/row/me", "column3/row/Documents", "column3/row/Projects" })
+		page:get_by_id("column3/row/Projects"):click()
+		says(page, "This folder is empty")
+		-- The folders on the way are asked for again, and none is answered: what they showed stays until it is.
+		assert(waiting(page, "children") > 0, "the folders on the way are read again")
+		drawn(page, { "column1/row/home", "column2/row/me", "column3/row/Documents", "column3/row/Projects" })
+		answer_all(page, made, "children")
+		drawn(page, { "column1/row/home", "column2/row/me", "column3/row/Documents", "column3/row/Projects" })
+	end
+)
+
+test("the columns before the open folder stay where they are when a folder of one of them is opened", function()
+	-- Three columns fit: the first of the way is not drawn.
+	local page = open({ start = "/home/me/Documents", view = "columns", size = { 1400, 700 } })
+	assert(not page:get_by_id("column1/row/home"):exists(), "the first of the way does not fit")
+	local at = page:get_by_id("column2/row/me"):bounds().x
+	page:get_by_id("column2/row/me"):click()
+	says(page, "notes.md")
+	assert(page:get_by_id("column2/row/me"):bounds().x == at, "the column that was pressed has not moved")
+	assert(not page:get_by_id("column1/row/home"):exists(), "nor does the first of the way slide in")
+end)
+
+test("the columns move as far as the open folder needs and no further, and back as far as the way reaches", function()
+	local page = open({ files = deeper(), start = "/home/me", view = "columns", size = { 1400, 700 } })
+	-- The way is two folders long: both are drawn, and the open folder after them.
+	local first = page:get_by_id("column1/row/home"):bounds().x
+	local second = page:get_by_id("column2/row/me"):bounds().x
+	assert(second > first, "the columns are side by side")
+	page:press("enter")
+	says(page, "report.txt")
+	-- The open folder needs the room of the first: it goes, and the rest move one column to the left.
+	assert(not page:get_by_id("column1/row/home"):exists(), "the first of the way is out of the room")
+	assert(page:get_by_id("column2/row/me"):bounds().x == first, "the second is where the first was")
+	page:press("left")
+	says(page, "notes.md")
+	-- Out of the folder, the way still reaches the first column that is drawn: it stays.
+	assert(page:get_by_id("column2/row/me"):bounds().x == first, "the columns stay as the person goes out")
+	assert(not page:get_by_id("column1/row/home"):exists(), "the first of the way does not come back")
+end)
+
+test("the columns move to the left where the way no longer reaches the first that was drawn", function()
+	local page = open({ files = deeper(), start = "/home/me/Documents/a/b", view = "columns", size = { 1400, 700 } })
+	-- Five folders on the way and room for two of them: the last two are drawn.
+	drawn(page, { "column4/row/a", "column5/row/b" })
+	assert(not page:get_by_id("column3/row/Documents"):exists(), "the third is out of the room")
+	page:get_by_role("button", { name = "Open me" }):first():click()
+	says(page, "notes.md")
+	-- The way is two folders long now: the last of them is drawn, and the one before it is not.
+	drawn(page, { "column2/row/me" })
+	assert(not page:get_by_id("column1/row/home"):exists(), "no further to the left than the way needs")
+end)
+
+test("the names of the folders that are off the way are not kept", function()
+	local page, made =
+		open({ start = "/home/me/Documents", view = "columns", size = { 1800, 700 }, hold = { "children" } })
+	answer_all(page, made, "children")
+	drawn(page, { "column1/row/home", "column2/row/me", "column3/row/Documents" })
+	-- The way to /home is the folder "/" alone: the names of /home and of /home/me are not kept.
+	page:get_by_id("column1/row/home"):click()
+	answer_all(page, made, "children")
+	press_button(page, "Back")
+	says(page, "report.txt")
+	-- The first is on both ways, as it was; the others are read again, and the person waits for them.
+	drawn(page, { "column1/row/home" })
+	assert(not page:get_by_id("column2/row/me"):exists(), "the names of /home were let go")
+	assert(not page:get_by_id("column3/row/Documents"):exists(), "the names of /home/me were let go")
+	answer_all(page, made, "children")
+	drawn(page, { "column1/row/home", "column2/row/me", "column3/row/Documents" })
 end)
 
 test("in the tree a folder that is opened is read, its names are under it, and the cursor goes into them", function()
