@@ -164,12 +164,13 @@ function bar.view(width)
 			{ disabled = S.here == nil or S.here.up == nil }
 		)
 	)
-	local filter_w = narrow and 130 or 190
+	-- The field says what it filters, and the key where there is room for it.
+	local filter_w = narrow and 150 or 190
 	local room = math.max(width - (narrow and 0 or 150) - 3 * 30 - filter_w - 2 * 30 - 120, 80)
 	row:child(path_row(room))
 	row:child(b.div():w(filter_w):no_shrink():child(u:input(FILTER, {
-		label = "Filter by name",
-		hint = "Filter " .. (commands.label("filter") or ""),
+		label = "Filter this folder",
+		hint = narrow and "Filter this folder" or ("Filter this folder " .. (commands.label("filter") or "")),
 		state = S.filter,
 		escape = true,
 	})))

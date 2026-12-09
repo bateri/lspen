@@ -15,7 +15,7 @@ previous one did.
   on every name that changed and a dot on a folder with a change inside; hidden names left out until asked for.
 - **Preview.** Code coloured, Markdown as it reads, a picture whole, a PDF a page at a time.
 - **Places.** The home folder and its usual folders, the projects you were in lately, and the room the disk has.
-- **Find a name** by typing it where the list is, or with the filter in the bar (`⌘F`).
+- **Find a name** in the open folder by typing it where the list is, or with the field in the bar, "Filter this folder" (`⌘F`).
 - **Commands.** `F1` lists everything that can be done now, and `⌘?` the keys; a right press on a name opens the same.
 - **Four views.** The list, columns (the way you came in a column each, `Right` goes into a folder and `Left` out of
   it), a tree (a folder opens in place) and icons (a small picture for a picture or a PDF, the kind's icon for the

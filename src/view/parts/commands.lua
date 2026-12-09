@@ -112,7 +112,7 @@ local TABLE = {
 	{ id = "sort_modified", title = "Sort by date modified", group = "Sort", when = folder },
 	{ id = "sort_size", title = "Sort by size", group = "Sort", when = folder },
 	{ id = "sort_kind", title = "Sort by kind", group = "Sort", when = folder },
-	{ id = "filter", title = "Filter by name", group = "Find", keys = { "cmd+f" }, when = folder },
+	{ id = "filter", title = "Filter this folder", group = "Find", keys = { "cmd+f" }, when = folder },
 	{
 		id = "pdf_next",
 		title = "Next page of the PDF",
