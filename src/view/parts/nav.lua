@@ -47,9 +47,37 @@ local function put(place, entry)
 	act.prepare(entry)
 end
 
+-- The names of the folder that was open as the columns before the open folder show them (as `children` tells them, with
+-- no git word): all of them are in `items`, as the program ordered them, and no filter left any out; nil where they
+-- are not.
+local function kids_of(left, items)
+	if left.filter ~= "" then
+		return nil
+	end
+	local kids = { total = left.total, entries = {}, by_name = {} }
+	for place = 1, left.total do
+		local item = items[place]
+		if item == nil then
+			return nil
+		end
+		local entry = row_of({
+			name = item.name,
+			dir = item.dir,
+			link = item.link,
+			size = item.size,
+			modified = item.modified,
+			hidden = item.hidden,
+		}, left.dir)
+		kids.entries[place] = entry
+		kids.by_name[entry.name] = entry
+	end
+	return kids
+end
+
 -- What the program said of the folder is put in the page: its names from `first`, how many there are, git's word.
 local function take_folder(told)
 	local same = S.here ~= nil and S.here.dir == told.dir
+	local left, items = S.here, S.items
 	S.here = told
 	S.failure = nil
 	S.items = {}
@@ -75,6 +103,11 @@ local function take_folder(told)
 			if not way[dir] then
 				S.kids[dir] = nil
 			end
+		end
+		-- The folder left is a column before the open one now, where the folder went deeper: it shows what the page
+		-- read of it, so that its column is not a spinner while the program is asked.
+		if left ~= nil and way[left.dir] and S.kids[left.dir] == nil then
+			S.kids[left.dir] = kids_of(left, items)
 		end
 	end
 	S.kept.sort, S.kept.desc, S.kept.hidden = told.sort, told.desc, told.hidden
