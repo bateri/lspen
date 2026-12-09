@@ -15,10 +15,13 @@ local function section(name)
 	return b.text(string.upper(name)):color("quiet"):text_size(11):weight(650):px(10):pt(10):pb(4)
 end
 
+-- A place of the side is also where names are put down: a drag of names (or files from another program) over it marks it
+-- as the folder of a list's row is marked, and puts them in it. The folder that is open takes nothing.
 local function place(item, icon, current)
 	local id = "place/" .. item.path
 	local over = u:hovered(id)
 	local on = current == item.path
+	local hot = not on and kit.dropping_on(id)
 	local row = b.div()
 		:row()
 		:items_center()
@@ -27,15 +30,22 @@ local function place(item, icon, current)
 		:mx(6)
 		:px(8)
 		:rounded(6)
-		:bg(on and b.alpha("accent", 0.18) or (over and b.alpha("foreground", 0.07) or nil))
-	row:child(kit.icon(icon, 16, on and "accent" or "dim"))
+		:bg((on or hot) and b.alpha("accent", 0.18) or (over and b.alpha("foreground", 0.07) or nil))
+	if hot then
+		row:outline(1.5, "accent", -1)
+	end
+	row:child(kit.icon(icon, 16, (on or hot) and "accent" or "dim"))
 	row:child(b.text(item.name):truncate():min_w(0):grow(1):weight(on and 650 or 450))
-	return kit.pressable(row, id, "Open " .. item.name, function()
+	row = kit.pressable(row, id, "Open " .. item.name, function()
 		if on then
 			return true
 		end
 		return nav.open(item.path, "go")
 	end)
+	if not on then
+		row = kit.droppable(row, id, item.path)
+	end
+	return row
 end
 
 -- The room the disk has: a bar and the words.

@@ -85,8 +85,10 @@ local function path_row(room)
 		local last = index == #parts
 		local id = "path/" .. index
 		local over = u:hovered(id)
+		-- A part is a folder names are put down in, but the one that is open: it is where they are.
+		local hot = part.path ~= dir and kit.dropping_on(id)
 		local label = b.text(part.name == "/" and "Root" or part.name)
-			:color(last and "foreground" or "dim")
+			:color(last and "foreground" or (hot and "foreground" or "dim"))
 			:weight(last and 650 or 450)
 			:no_shrink()
 		local box = b.div()
@@ -95,14 +97,21 @@ local function path_row(room)
 			:px(6)
 			:h(24)
 			:rounded(5)
-			:bg(over and b.alpha("foreground", 0.08) or nil)
+			:bg(hot and b.alpha("accent", 0.18) or (over and b.alpha("foreground", 0.08) or nil))
 			:child(label)
-		row:child(kit.pressable(box, id, "Open " .. part.name, function()
+		if hot then
+			box:outline(1.5, "accent", -1)
+		end
+		box = kit.pressable(box, id, "Open " .. part.name, function()
 			if part.path == dir then
 				return true
 			end
 			return nav.open(part.path, "go")
-		end))
+		end)
+		if part.path ~= dir then
+			box = kit.droppable(box, id, part.path)
+		end
+		row:child(box)
 		if not last then
 			row:child(kit.icon("chevron-right", 12, "quiet"))
 		end

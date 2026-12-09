@@ -36,6 +36,9 @@ local S = {
 	version = 0,
 	-- The list's own state (the cursor's name and the marks) and the field the person filters by.
 	list = { cursor = nil, marks = {}, anchor = nil, target = nil },
+	-- What files from another program are over besides a row of the view: `target` is the name of a place of the side or
+	-- a part of the path (it is the `target` of a list's state, as a row's is).
+	outside = { target = nil },
 	filter = { value = "" },
 	-- Where the person has been: the folders to go back to and to go forward to.
 	back = {},
@@ -184,10 +187,8 @@ local function pressed(id)
 	return id ~= nil and pressables[id] or nil
 end
 
--- The page is drawn again: what it made pressable is made again.
-local function forget_pressables()
-	pressables = {}
-end
+-- The page is drawn again: what it made pressable (and what takes a drop) is made again.
+local forget_pressables
 
 -- Whether the kit that draws the page has a thing, by the name `pencere.has` knows it by (a kit older than the page
 -- has no `has` at all, which is as good as false). The program may say, in what `start` answers, which names the
@@ -203,6 +204,56 @@ local function carries(name)
 	end
 	local has = b.has
 	return has ~= nil and has(name) == true
+end
+
+-- What a drag or files from another program may be put down on besides the rows of a list: a place of the side, a part
+-- of the path. Each is a folder, by the name of the element, made as the page is drawn; `dirs` is the folder a column
+-- before the open one stands for, by the name of its list.
+local drops, dirs = {}, {}
+
+-- Whether a thing may be put down on anything of the page and not only on a row (a kit that has `ui.list.drop_anywhere`);
+-- an older one has the page's elements take nothing.
+local function takes_anywhere()
+	return carries("ui.list.drop_anywhere")
+end
+
+-- Makes `element` (named `id`, a pressable one) a place that what is dragged is put down on, and the folder `path`.
+local function droppable(element, id, path)
+	if not takes_anywhere() then
+		return element
+	end
+	drops[id] = path
+	return element:drop_target(id)
+end
+
+-- The folder an element that takes a drop stands for, or nil.
+local function drop_path(id)
+	return id ~= nil and drops[id] or nil
+end
+
+-- The folder that the rows of the list `id` are in, where it is a column before the open folder.
+local function column_dir(id)
+	return id ~= nil and dirs[id] or nil
+end
+
+-- A column before the open folder is drawn: its rows are in `dir`.
+local function note_column(id, dir)
+	dirs[id] = dir
+end
+
+-- Whether what is dragged, or the files from another program, are over the element `id` that takes a drop.
+local function dropping_on(id)
+	-- A kit that does not put a drop down anywhere has no `u:dragging()` either (and no element of the page takes one).
+	if not takes_anywhere() then
+		return false
+	end
+	local drag = u:dragging()
+	return (drag ~= nil and drag.target == id) or S.outside.target == id
+end
+
+function forget_pressables()
+	pressables = {}
+	drops, dirs = {}, {}
 end
 
 -- The time of day, as the host says it: Unix seconds and how far the person's time is ahead of UTC.
@@ -241,4 +292,10 @@ return {
 	pressable = pressable,
 	pressed = pressed,
 	forget_pressables = forget_pressables,
+	takes_anywhere = takes_anywhere,
+	droppable = droppable,
+	drop_path = drop_path,
+	column_dir = column_dir,
+	note_column = note_column,
+	dropping_on = dropping_on,
 }

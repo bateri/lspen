@@ -66,6 +66,8 @@ local function item(key)
 	return {
 		title = entry.name,
 		icon = "assets/icons/" .. kind.icon .. ".svg",
+		-- The picture is the colour of the kind, as in the other views, and the name keeps its own.
+		icon_tone = kit.carries("ui.tree.icon_tone") and kind.color or nil,
 		hint = (not entry.dir and entry.size ~= nil) and format.size(entry.size) or nil,
 		badge = entry.git,
 		badge_tone = entry.git and TONES[entry.git] or nil,

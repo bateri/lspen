@@ -24,6 +24,9 @@ previous one did.
 - **Marking, moving and copying.** Mark names in any of the four views (`⌘`-click or the space bar, shift for a range; a
   plain click on another name chooses it alone), drag them onto a folder to move them or onto a terminal pane to type their paths there. `⌘C`, `⌘X` and `⌘V` copy and move too, and `⌘Z` takes the last change back.
   A name that is taken is never written over without asking.
+- **Dragging is seen.** A card with the name and picture goes with the pointer, the names dragged are faint, `⌥` makes
+  it a copy, and a place, a project, a part of the path or a folder of a column before the open one takes them, files
+  from another program too; tree icons are the colour of their kind.
 - **Dropping files in.** Files dragged in from another program go into the folder they come down on, or the open one.
 - **The trash, new folders and names.** `⌘⌫` moves names to the trash, `⌥⌘N` makes a folder and `F2` renames.
 - **Open elsewhere.** `Enter` opens a file (in textpen beside the pane in bateri, in `$EDITOR`, or the system's own

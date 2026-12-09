@@ -4,6 +4,7 @@
 -- elsewhere (an editor, a terminal). The program does every change; the page only asks and tells.
 
 local kit = require("../lib/kit")
+local kinds = require("../lib/kinds")
 local nav = require("./nav")
 
 local b, u, S, act = kit.b, kit.u, kit.S, kit.act
@@ -209,6 +210,18 @@ function files.props(shown)
 			local entry = entry_of(item)
 			return entry ~= nil and entry.dir == true
 		end
+		-- What goes with the pointer while names are dragged: the picture of the kind and the name (a tree makes its own
+		-- of the node's).
+		if shown ~= "tree" and kit.carries("ui.list.drag_card") then
+			props.card = function(item)
+				local entry = entry_of(item)
+				if entry == nil then
+					return { title = item.key }
+				end
+				local kind = kinds.of(entry)
+				return { icon = kit.icon(kind.icon, 15, kind.color), title = entry.name }
+			end
+		end
 	end
 	return props
 end
@@ -337,13 +350,25 @@ function files.cancel()
 	return true
 end
 
--- A name dragged onto a folder of the view: `action` is the list's `move { keys, target, copy }`.
+-- The folder a drag was put down on: `action` is the list's `move { keys, target, into, copy }`. A row of a column before
+-- the open one says its list in `into` (the folder that list is of, and the name of the row); a place of the side and a
+-- part of the path are elements of the page, and `target` is their name; a folder of the view the names are in is the
+-- row `target` says.
+local function put_down_on(action)
+	if action.into ~= nil then
+		local dir = kit.column_dir(action.into.list)
+		return dir ~= nil and nav.join(dir, action.into.key) or path_of(action.into.key)
+	end
+	return kit.drop_path(action.target) or path_of(action.target)
+end
+
+-- A name dragged onto a folder (a row, a place, a part of the path): `action` is the list's `move`.
 function files.moved(action)
 	local paths = {}
 	for _, key in action.keys do
 		paths[#paths + 1] = path_of(key)
 	end
-	return files.transfer(paths, path_of(action.target), { copy = action.copy })
+	return files.transfer(paths, put_down_on(action), { copy = action.copy })
 end
 
 -- --- Copy, cut and paste ------------------------------------------------------------------------------------------
@@ -481,36 +506,76 @@ local function drop_view()
 	return kit.LIST, S.list
 end
 
-local function row_at(event)
+-- What the files from another program may be put down on besides the rows of the view: the folders a column before the
+-- open one has (the parts that draw them say how they find the one under a point, and how they are unmarked).
+local finders, clearers = {}, {}
+
+function files.takes_drops(find, clear)
+	finders[#finders + 1] = find
+	clearers[#clearers + 1] = clear
+end
+
+-- The folder the files that are over `event` (a point of the page) are over: its path, the state that marks it and the
+-- key it is marked by (nil, where they are over no folder). The folder row of the view comes first; where the kit puts a drop
+-- down anywhere, a folder of a column before the open one, a place of the side and a part of the path follow.
+local function folder_at(event)
 	if not kit.carries("ui.list.drag") or S.here == nil then
 		return nil
 	end
-	local id = drop_view()
-	return u:row_at(id, { x = event.x, y = event.y })
+	local at = { x = event.x, y = event.y }
+	local id, state = drop_view()
+	local key = u:row_at(id, at)
+	if key ~= nil then
+		return path_of(key), state, key
+	end
+	if kit.takes_anywhere() then
+		for _, find in finders do
+			local path, marks, name = find(at)
+			if path ~= nil then
+				return path, marks, name
+			end
+		end
+		local name = b.layout.drop_target(at)
+		local path = kit.drop_path(name)
+		if path ~= nil then
+			return path, S.outside, name
+		end
+	end
+	return nil
 end
 
--- Files are over the page: the folder row they are over is marked as the one that takes them.
+-- Files are over the page: the folder they are over is marked as the one that takes them.
 function files.over(event)
-	local _, state = drop_view()
-	state.target = row_at(event)
+	local _, marks, key = folder_at(event)
+	files.left()
+	if marks ~= nil then
+		marks.target = key
+	end
 	return true
 end
 
 function files.left()
 	S.list.target = nil
 	S.tree.target = nil
+	S.outside.target = nil
+	for _, clear in clearers do
+		clear()
+	end
 	return true
 end
 
--- Files came down on the page: on a folder row they go into that folder, anywhere else into the folder that is open.
+-- Files came down on the page: on a folder they go into that folder, anywhere else into the folder that is open.
 function files.dropped(event)
 	if S.here == nil or event.source == "pick" then
 		return true
 	end
 	-- A paste has no place on the page: it goes into the folder that is open.
-	local key = event.source ~= "paste" and row_at(event) or nil
+	local path = nil
+	if event.source ~= "paste" then
+		path = folder_at(event)
+	end
 	files.left()
-	local to = key ~= nil and path_of(key) or S.here.dir
+	local to = path or S.here.dir
 	local given = event.files
 	if given == nil or #given == 0 then
 		given = {}

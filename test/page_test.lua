@@ -1288,6 +1288,228 @@ test("a name is dragged onto a folder in the tree, with its path, and in the ico
 	expect(asked_of(page, "transfer").to):to_be("/home/me/Projects")
 end)
 
+-- --- A drag held midway: what a person sees, and the places it is put down on ----------------------------------------
+
+local function row(page, name)
+	return page:get_by_role("option", { name = name })
+end
+
+-- The ground the words of a thing are read against, as its first fill says it ("accent@0.18" is the accent's share).
+local function ground_of(thing)
+	return thing:grounds()[1]
+end
+
+local function marked_ground(ground)
+	return ground ~= nil and string.sub(ground, 1, 7) == "accent@"
+end
+
+test("a drag held midway shows a card with the names that go and the rows faint where they were", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	row(page, "main.rs"):hold_drag_to(row(page, "Documents"))
+	expect(page:get_by_id("drag-card"):exists()):to_be(true)
+	expect(page:get_by_id("drag-card"):get_by_text("2 items", { exact = true })):to_exist()
+	assert(page:get_by_id("files/row/main.rs"):opacity() < 0.5, "a name that goes is faint")
+	assert(page:get_by_id("files/row/archive.pdf"):opacity() < 0.5, "and the other")
+	expect(page:get_by_id("files/row/notes.md"):opacity()):to_equal(1)
+	expect(page:cursor()):to_be("grabbing")
+	page:let_go()
+	says(page, "Moved 2 names")
+	expect(page:get_by_id("drag-card"):exists()):to_be(false)
+	expect(asked_of(page, "transfer").to):to_be("/home/me/Documents")
+end)
+
+test("a name dragged alone is on the card with its own picture, and the escape key gives the drag up", function()
+	local page = open()
+	row(page, "notes.md"):hold_drag_to(row(page, "Projects"))
+	expect(page:get_by_id("drag-card"):get_by_text("notes.md", { exact = true })):to_exist()
+	-- The picture of a markdown file is the accent's, as the row of the list has it.
+	expect(page:get_by_id("drag-card"):tints()):to_equal({ "accent" })
+	expect(row(page, "notes.md"):tints()):to_equal({ "accent" })
+	assert(row(page, "notes.md"):opacity() < 0.5)
+	page:press("escape")
+	expect(page:get_by_id("drag-card"):exists()):to_be(false)
+	expect(page:get_by_id("files/row/notes.md"):opacity()):to_equal(1)
+	page:let_go()
+	assert(#transfers(page) == 0, "a drag given up moves nothing")
+end)
+
+test("alt held makes the card a copy, and what is put down is copied", function()
+	local page = open()
+	row(page, "notes.md"):hold_drag_to(page:get_by_id("place//home/me/Documents"))
+	expect(page:get_by_id("drag-card/copy"):exists()):to_be(false)
+	page:hold("alt")
+	expect(page:get_by_id("drag-card/copy"):exists()):to_be(true)
+	page:let_go()
+	says(page, "Copied 1 name")
+	local params = asked_of(page, "transfer")
+	expect(params.paths):to_equal({ "/home/me/notes.md" })
+	expect(params.to):to_be("/home/me/Documents")
+	expect(params.copy):to_be(true)
+end)
+
+test("a name dragged onto a place of the side or a project is marked there and goes there", function()
+	local page = open()
+	local place = page:get_by_id("place//home/me/Documents")
+	assert(not marked_ground(ground_of(place)), "a place is not marked before")
+	row(page, "notes.md"):hold_drag_to(place)
+	assert(marked_ground(ground_of(place)), "the place the drag is over is marked: " .. tostring(ground_of(place)))
+	expect(page:cursor()):to_be("grabbing")
+	-- The place that is open and the folders that are not places are no targets.
+	page:get_by_id("place//home/me"):hover()
+	expect(page:cursor()):to_be("notallowed")
+	page:get_by_id("place//home/me/Projects"):hover()
+	assert(marked_ground(ground_of(page:get_by_id("place//home/me/Projects"))), "a project takes it too")
+	assert(not marked_ground(ground_of(place)), "and the mark follows the pointer")
+	page:let_go()
+	says(page, "Moved 1 name")
+	expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/notes.md" })
+	expect(asked_of(page, "transfer").to):to_be("/home/me/Projects")
+	assert(not marked_ground(ground_of(page:get_by_id("place//home/me/Projects"))), "put down, it is not marked")
+end)
+
+test(
+	"a name dragged onto a part of the path goes into that folder, and the folder that is open takes nothing",
+	function()
+		local page = open()
+		row(page, "archive.pdf"):hold_drag_to(page:get_by_id("path/2"))
+		assert(marked_ground(ground_of(page:get_by_id("path/2"))), "the part is marked")
+		expect(page:cursor()):to_be("grabbing")
+		page:get_by_id("path/3"):hover()
+		expect(page:cursor()):to_be("notallowed")
+		page:get_by_id("path/2"):hover()
+		page:let_go()
+		says(page, "Moved 1 name")
+		expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/archive.pdf" })
+		expect(asked_of(page, "transfer").to):to_be("/home")
+	end
+)
+
+test("a name dragged onto a folder of the column before goes into it, and alt copies", function()
+	local files = tree()
+	files["/home"] =
+		{ { name = "me", dir = true, size = 0, modified = 1 }, { name = "shared", dir = true, size = 0, modified = 1 } }
+	files["/home/shared"] = {}
+	local page = open({ files = files, view = "columns", size = { 1800, 700 } })
+	expect(page:get_by_id("column2/row/shared"):exists()):to_be(true)
+	row(page, "notes.md"):hold_drag_to(page:get_by_id("column2/row/shared"))
+	expect(page:cursor()):to_be("grabbing")
+	-- The folder that is open is in the column before it, and takes nothing.
+	page:get_by_id("column2/row/me"):hover()
+	expect(page:cursor()):to_be("notallowed")
+	page:get_by_id("column2/row/shared"):hover()
+	page:hold("alt")
+	page:let_go()
+	says(page, "Copied 1 name")
+	expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/notes.md" })
+	expect(asked_of(page, "transfer").to):to_be("/home/shared")
+	expect(asked_of(page, "transfer").copy):to_be(true)
+	row(page, "main.rs"):drag_to(page:get_by_id("column1/row/home"))
+	says(page, "Moved 1 name")
+	expect(asked_of(page, "transfer").to):to_be("/home")
+end)
+
+test("a tree gives the card of its names and the picture of each in the colour of its kind", function()
+	local page = open()
+	switch(page, "Tree view")
+	local rust = page:get_by_role("treeitem", { name = "main.rs" })
+	local folder = page:get_by_role("treeitem", { name = "Documents" })
+	expect(rust:tints()):to_equal({ "error" })
+	expect(page:get_by_role("treeitem", { name = "notes.md" }):tints()):to_equal({ "accent" })
+	assert(folder:tints()[1] ~= "none", "a folder has a colour of its own")
+	rust:hold_drag_to(folder)
+	expect(page:get_by_id("drag-card"):get_by_text("main.rs", { exact = true })):to_exist()
+	expect(page:get_by_id("drag-card"):tints()):to_equal({ "error" })
+	page:let_go()
+	says(page, "Moved 1 name")
+	expect(asked_of(page, "transfer").to):to_be("/home/me/Documents")
+end)
+
+test(
+	"a name of the tree and of the icons dragged onto a place or a part of the path goes there by its own path",
+	function()
+		local page = open()
+		switch(page, "Tree view")
+		page:get_by_role("treeitem", { name = "archive.pdf" }):hold_drag_to(page:get_by_id("place//home/me/Projects"))
+		expect(page:get_by_id("drag-card"):get_by_text("archive.pdf", { exact = true })):to_exist()
+		page:let_go()
+		says(page, "Moved 1 name")
+		expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/archive.pdf" })
+		expect(asked_of(page, "transfer").to):to_be("/home/me/Projects")
+		switch(page, "Icons view")
+		page:get_by_role("cell", { name = "notes.md" }):hold_drag_to(page:get_by_id("path/2"))
+		expect(page:get_by_id("drag-card"):get_by_text("notes.md", { exact = true })):to_exist()
+		page:let_go()
+		page:wait_for(function()
+			return #transfers(page) == 2
+		end)
+		expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/notes.md" })
+		expect(asked_of(page, "transfer").to):to_be("/home")
+	end
+)
+
+test(
+	"files from another program that are over a place, a part of the path or a column before mark it and are written there",
+	function()
+		local files = tree()
+		files["/home"] = {
+			{ name = "me", dir = true, size = 0, modified = 1 },
+			{ name = "shared", dir = true, size = 0, modified = 1 },
+		}
+		files["/home/shared"] = {}
+		local page = open({ files = files })
+		local place = page:get_by_id("place//home/me/Documents")
+		place:drag_files_over(2)
+		assert(marked_ground(ground_of(place)), "the place the files are over is marked")
+		page:get_by_id("path/2"):drag_files_over(2)
+		assert(marked_ground(ground_of(page:get_by_id("path/2"))), "and a part of the path")
+		assert(not marked_ground(ground_of(place)), "one at a time")
+		page:drag_files_away()
+		assert(not marked_ground(ground_of(page:get_by_id("path/2"))), "gone when they go")
+		assert(#page:calls("receive") == 0, "nothing is written where files only passed")
+		place:drop_files({ "/outside/x.txt" })
+		page:wait_for(function()
+			return #page:calls("receive") == 1
+		end)
+		expect(asked_of(page, "receive").to):to_be("/home/me/Documents")
+		assert(not marked_ground(ground_of(place)), "put down, it is not marked")
+		page:get_by_id("path/2"):drop_files({ "/outside/y.txt" })
+		page:wait_for(function()
+			return #page:calls("receive") == 2
+		end)
+		expect(asked_of(page, "receive").to):to_be("/home")
+		switch(page, "Columns view")
+		local shared = page:get_by_id("column2/row/shared")
+		local before = ground_of(shared)
+		shared:drag_files_over(1)
+		assert(ground_of(shared) ~= before, "a folder of the column before is marked as a row that takes the files")
+		shared:drop_files({ "/outside/z.txt" })
+		page:wait_for(function()
+			return #page:calls("receive") == 3
+		end)
+		expect(asked_of(page, "receive").to):to_be("/home/shared")
+	end
+)
+
+test("a kit that does not put a drag down anywhere has the places take nothing and the names go as before", function()
+	local made = program()
+	local start = made.calls.start
+	made.calls.start = function()
+		local told = start()
+		told.without = { "ui.list.drop_anywhere", "ui.list.drag_card", "ui.tree.icon_tone" }
+		return told
+	end
+	local page = test.open({ calls = made.calls, size = { 1100, 700 } })
+	expect(page):to_say("notes.md")
+	row(page, "notes.md"):hold_drag_to(page:get_by_id("place//home/me/Documents"))
+	expect(page:cursor()):to_be("notallowed")
+	page:let_go()
+	assert(#transfers(page) == 0, "a place takes nothing of a kit that does not carry it")
+	row(page, "notes.md"):drag_to(row(page, "Projects"))
+	says(page, "Moved 1 name")
+	expect(asked_of(page, "transfer").to):to_be("/home/me/Projects")
+end)
+
 test("files given by the terminal come with handles, and the program is given the handles", function()
 	local page = open()
 	page:get_by_id("files/row/Documents"):give_files({ { name = "x.txt", data = "hello" } })
