@@ -6,6 +6,7 @@ local kit = require("../lib/kit")
 local kinds = require("../lib/kinds")
 local format = require("../lib/format")
 local nav = require("./nav")
+local files = require("./files")
 
 local b, u, S, act = kit.b, kit.u, kit.S, kit.act
 
@@ -68,7 +69,8 @@ local function item(key)
 		hint = (not entry.dir and entry.size ~= nil) and format.size(entry.size) or nil,
 		badge = entry.git,
 		badge_tone = entry.git and TONES[entry.git] or nil,
-		tip = entry.name,
+		tip = files.uncarriable_tip(key) or entry.name,
+		carry = files.carry_of(key, S.tree.marks[key] == true),
 	}
 end
 
@@ -84,14 +86,14 @@ function tree.view()
 	if S.here.total == 0 then
 		return b.div():col():grow(1):min_w(0):min_h(0):child(act.empty_words())
 	end
-	return b.div():col():grow(1):min_w(0):min_h(0):child(u:tree(ID, {
-		roots = made.roots,
-		children = children,
-		item = item,
-		state = S.tree,
-		active = true,
-		inset = 4,
-	}))
+	local props = files.props("tree")
+	props.roots = made.roots
+	props.children = children
+	props.item = item
+	props.state = S.tree
+	props.active = true
+	props.inset = 4
+	return b.div():col():grow(1):min_w(0):min_h(0):child(u:tree(ID, props))
 end
 
 -- An action of the tree: whether it was one, and its reply.
@@ -108,6 +110,10 @@ function tree.action(action)
 		S.version += 1
 	elseif action.kind == "open" then
 		return act.open_entry(nav.entry_of_path(action.key))
+	elseif action.kind == "mark" then
+		act.marks_changed()
+	elseif action.kind == "move" then
+		return files.moved(action)
 	end
 	return true
 end

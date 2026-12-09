@@ -7,6 +7,7 @@ local kit = require("./lib/kit")
 local bar = require("./parts/bar")
 local columns = require("./parts/columns")
 local commands = require("./parts/commands")
+local files = require("./parts/files")
 local help = require("./parts/help")
 local list = require("./parts/list")
 local nav = require("./parts/nav")
@@ -62,6 +63,8 @@ local function current()
 	return "list"
 end
 commands.current = current
+act.view = current
+act.typing = bar.typing
 
 -- --- The commands -------------------------------------------------------------------------------------------
 
@@ -142,6 +145,39 @@ end
 RUN.pdf_previous = function()
 	return preview.page(-1)
 end
+RUN.copy = function()
+	return files.copy(false)
+end
+RUN.cut = function()
+	return files.copy(true)
+end
+RUN.paste = function()
+	return files.paste()
+end
+RUN.trash = function()
+	return files.trash()
+end
+RUN.undo = function()
+	return files.undo(false)
+end
+RUN.redo = function()
+	return files.undo(true)
+end
+RUN.rename = function()
+	return files.rename()
+end
+RUN.new_folder = function()
+	return files.new_folder()
+end
+RUN.cancel = function()
+	return files.cancel()
+end
+RUN.edit = function()
+	return files.edit()
+end
+RUN.terminal = function()
+	return files.terminal()
+end
 RUN.into = function()
 	local entry = nav.cursor_entry()
 	if entry ~= nil and entry.dir then
@@ -158,6 +194,7 @@ for _, view in { "list", "columns", "tree", "icons" } do
 		-- is drawn (at the next key: a view that is not on the page cannot have it).
 		nav.sync_cursor(view)
 		S.kept.view = view
+		act.marks_changed()
 		remember({ view = view })
 		act.cursor_moved()
 		S.refocus = true
@@ -186,10 +223,12 @@ act.thumbs_reset = thumbs.reset
 
 -- Opens the entry: a folder is gone into.
 act.open_entry = function(entry)
-	if entry ~= nil and entry.dir then
+	if entry == nil then
+		return true
+	elseif entry.dir then
 		return nav.open(entry.path, "go")
 	end
-	return true
+	return files.enter(entry)
 end
 
 -- Opens the name `name` of the folder that is open.
@@ -271,6 +310,7 @@ local function render(size, now, reduce_motion)
 		root:child(status.view(size.w))
 		palette.view(root)
 		help.view(root)
+		files.view(root)
 	end
 	kit.start_toasts(u.now)
 	lib.toasts_prune(S.toasts, u.now)
@@ -287,6 +327,16 @@ end
 -- name under the pointer, from the table.
 local MENU = {
 	"enter",
+	"edit",
+	"-",
+	"rename",
+	"copy",
+	"cut",
+	"paste",
+	"trash",
+	"-",
+	"new_folder",
+	"terminal",
 	"-",
 	"back",
 	"forward",
@@ -301,8 +351,15 @@ local MENU = {
 	"hidden",
 }
 
+-- The commands of the menu that are for a name: they are not on offer where the press was on no name.
+local FOR_NAME = { enter = true, edit = true, rename = true, copy = true, cut = true, trash = true }
+
 local function context(key, at)
 	if key ~= nil then
+		-- A press on a name that is not one of the names marked is on that name alone.
+		if not files.is_marked(key) then
+			files.unmark()
+		end
 		if current() == "tree" then
 			S.tree.cursor = key
 		else
@@ -318,7 +375,7 @@ local function context(key, at)
 			end
 		else
 			local command = commands.get(id)
-			if id ~= "enter" or key ~= nil then
+			if key ~= nil or not FOR_NAME[id] then
 				entries[#entries + 1] = {
 					key = id,
 					title = id == "enter" and "Open" or command.title,
@@ -341,7 +398,7 @@ local function on_action(action)
 		return context(action.key, action.at)
 	end
 	local result = nil
-	for _, part in { palette, help, bar, list, tiles, tree, columns, preview } do
+	for _, part in { palette, help, files, bar, list, tiles, tree, columns, preview } do
 		result = part.action(action)
 		if result ~= nil then
 			return result
@@ -382,6 +439,15 @@ local function handle(event)
 		reply = b.merge(reply, on_action(action))
 	end
 	reply = b.merge(reply, preview.event(event))
+	if kind == "files_over" then
+		reply = b.merge(reply, files.over(event))
+	elseif kind == "files_left" then
+		reply = b.merge(reply, files.left())
+	elseif kind == "files" then
+		reply = b.merge(reply, files.dropped(event))
+	elseif kind == "saving" then
+		reply = b.merge(reply, files.saving(event))
+	end
 	local over = nil
 	if POINTER[kind] then
 		over = b.layout.hit({ x = event.x, y = event.y })
@@ -444,7 +510,12 @@ return {
 	render = render,
 	settle = function()
 		-- The page was laid out: the tiles that were made are the ones in view, and they say whose picture they want.
-		thumbs.ask()
+		if thumbs.ask() then
+			-- The tiles were made in the frame that is laid out now: what is where is known a frame later.
+			kit.after(0.02, function()
+				return true
+			end)
+		end
 		return u:settle() or preview.settle()
 	end,
 	handle = handle,

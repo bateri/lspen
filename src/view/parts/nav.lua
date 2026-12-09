@@ -33,6 +33,8 @@ end
 local function put(place, entry)
 	S.items[place] = row_of(entry, S.here.dir)
 	S.by_name[entry.name] = entry
+	-- What a drag of it carries out of the view, and the tip of a name that cannot be carried.
+	act.prepare(entry)
 end
 
 -- What the program said of the folder is put in the page: its names from `first`, how many there are, git's word.
@@ -119,10 +121,26 @@ end
 -- The views are told which name is the cursor's when the view changes: the other views' is the tree's top name, and
 -- the tree's the path of the other views' name.
 function nav.sync_cursor(to)
-	if to == "tree" then
+	if to == "tree" and S.kept.view ~= "tree" then
 		S.tree.cursor = S.list.cursor ~= nil and nav.path_of(S.list.cursor) or nil
-	elseif S.kept.view == "tree" then
+		-- What is marked goes with it: the names are paths in the tree.
+		S.tree.marks = {}
+		for name in S.list.marks do
+			S.tree.marks[nav.path_of(name)] = true
+		end
+		S.tree.anchor = S.list.anchor ~= nil and nav.path_of(S.list.anchor) or nil
+	elseif to ~= "tree" and S.kept.view == "tree" then
 		S.list.cursor = nav.cursor_name()
+		-- Only the names of the folder that is open are marked in the other views: what is marked deeper stays in the tree.
+		S.list.marks = {}
+		local here = nav.join(S.here.dir, "")
+		for where in S.tree.marks do
+			local name = string.match(where, "^" .. string.gsub(here, "%p", "%%%0") .. "([^/]+)$")
+			if name ~= nil then
+				S.list.marks[name] = true
+			end
+		end
+		S.list.anchor = nil
 	end
 end
 
@@ -186,6 +204,7 @@ local function arrive(told, keep)
 	take_folder(told)
 	S.list.marks = {}
 	S.list.anchor = nil
+	act.marks_changed()
 	local at = keep ~= nil and told.at ~= nil and keep or nil
 	if at ~= nil then
 		S.list.cursor = at
@@ -250,12 +269,12 @@ function nav.go_up()
 	return true
 end
 
--- The folder is read again (it changed), the cursor kept where it was.
-function nav.refresh()
+-- The folder is read again (it changed), the cursor kept where it was, or put on the name `want` where that is there.
+function nav.refresh(want)
 	if S.here == nil or reading ~= nil then
 		return nil
 	end
-	local keep = nav.cursor_name()
+	local keep = want or nav.cursor_name()
 	reading = kit.call("refresh", { keep = keep }, function(told, err)
 		reading = nil
 		if err ~= nil then
@@ -267,7 +286,10 @@ function nav.refresh()
 		take_folder(told)
 		-- The cursor stays on its name where it is still there; else it goes to the first.
 		local present = was ~= nil and told.at ~= nil
-		if present then
+		if want ~= nil and told.at ~= nil then
+			S.list.cursor = want
+			S.tree.cursor = nav.path_of(want)
+		elseif present then
 			S.list.cursor = was
 		else
 			S.list.cursor = S.items[1] ~= nil and S.items[1].name or nil
@@ -278,6 +300,7 @@ function nav.refresh()
 				S.list.marks[name] = true
 			end
 		end
+		act.marks_changed()
 		-- What is open in the tree is read again too: a folder in it may have changed as well.
 		for path in S.tree.expanded do
 			nav.children(path, true, true)
@@ -309,6 +332,9 @@ function nav.arrange(how)
 			S.list.cursor = S.items[1] ~= nil and S.items[1].name or nil
 		end
 		S.list.marks = {}
+		S.list.anchor = nil
+		S.tree.marks = {}
+		act.marks_changed()
 		S.tree.cursor = S.list.cursor ~= nil and nav.path_of(S.list.cursor) or nil
 		act.cursor_moved()
 		return true

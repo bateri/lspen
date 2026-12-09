@@ -42,8 +42,14 @@ local S = {
 	forward = {},
 	-- The places, projects and the disk, once the program told them.
 	places = nil,
-	-- What is over the page: "palette" or "help".
+	-- What is over the page: "palette", "help" or "ask" (a question: a name taken, a new name, a file to save).
 	overlay = nil,
+	-- What was copied or cut (`{ paths, cut }`), the work that is going (`{ words, done, total, note, handle }`), the
+	-- question that is asked (`{ kind, ... }`) and the file of a server that is being saved on this computer.
+	clip = nil,
+	busy = nil,
+	ask = nil,
+	sending = nil,
 	toasts = {},
 	-- Whether the places and the preview are on the page, as the room allows (what the person switched on may not fit).
 	side_on = true,
@@ -90,15 +96,19 @@ local function take(reply)
 end
 
 -- Asks the program to do `method`; `done(result, err)` is called with its answer (`err` is { code =, message = }),
--- and what it gathered goes out with that answer's reply. Gives what `pencere.call` gives, to cancel it with.
-local function call(method, params, done)
+-- and what it gathered goes out with that answer's reply; `progress(report)` hears how far it is. Gives what
+-- `pencere.call` gives, to cancel it with.
+local function call(method, params, done, progress)
 	return b.call(method, params, function(result, err)
 		local reply = nil
 		if done then
 			reply = done(result, err)
 		end
 		return take(reply == nil and true or reply)
-	end)
+	end, progress ~= nil and function(report)
+		local reply = progress(report)
+		return take(reply == nil and true or reply)
+	end or nil)
 end
 
 -- Runs `fn` `seconds` from now; what it gathers goes out with the wake's reply.

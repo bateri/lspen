@@ -1,0 +1,603 @@
+-- What is done to the files: the names marked, what is dragged (inside the view, out of it to a terminal, and in from
+-- another program), the work the program does for it (move, copy, the trash, new folders, names, undo), what the
+-- person is asked (a name that is taken, a name to give, a file of a server to save here) and what is opened
+-- elsewhere (an editor, a terminal). The program does every change; the page only asks and tells.
+
+local kit = require("../lib/kit")
+local nav = require("./nav")
+
+local b, u, S, act = kit.b, kit.u, kit.S, kit.act
+
+local files = {}
+
+-- --- The names marked, and the names the commands are done to ------------------------------------------------
+
+-- Whether the tree is what is shown: its marks and cursor are paths, the other views' names.
+local function in_tree()
+	return act.view() == "tree"
+end
+
+-- The path of a key of the view that is shown.
+local function path_of(key)
+	return in_tree() and key or nav.path_of(key)
+end
+
+-- The paths of what is marked, in the order of the folder (the tree's by path).
+function files.marked()
+	local out = {}
+	if S.here == nil then
+		return out
+	end
+	if in_tree() then
+		for where in S.tree.marks do
+			out[#out + 1] = where
+		end
+		table.sort(out)
+	else
+		for place = 1, S.here.total do
+			local entry = S.items[place]
+			if entry ~= nil and S.list.marks[entry.name] then
+				out[#out + 1] = entry.path
+			end
+		end
+	end
+	return out
+end
+
+-- What a command is done to: the names marked, else the one the cursor is on.
+function files.targets()
+	local marked = files.marked()
+	if #marked > 0 then
+		return marked
+	end
+	local entry = nav.cursor_entry()
+	return entry ~= nil and { entry.path } or {}
+end
+
+-- Whether a name is marked: a key of the view that is shown.
+function files.is_marked(key)
+	return (in_tree() and S.tree.marks or S.list.marks)[key] == true
+end
+
+-- --- What is carried out of the view ---------------------------------------------------------------------------
+
+-- What a line the system carries may not have: no break of a line and no control character (the C0 and C1
+-- characters, U+2028, U+2029, U+FEFF and the marks of the direction of text).
+local BAD = {
+	"[%z\1-\31\127]",
+	"\194[\128-\159]",
+	"\226\128[\168-\174]",
+	"\226\129[\166-\169]",
+	"\239\187\191",
+}
+
+local function carriable(where)
+	for _, pattern in BAD do
+		if string.find(where, pattern) ~= nil then
+			return false
+		end
+	end
+	return true
+end
+
+local function quoted(where)
+	return "'" .. string.gsub(where, "'", "'\\''") .. "'"
+end
+
+-- The line the paths make for a terminal: each quoted, on one line; nil where a name cannot be in a line, or the
+-- line is too long.
+function files.line_of(paths)
+	local parts = {}
+	for _, where in paths do
+		if not carriable(where) then
+			return nil
+		end
+		parts[#parts + 1] = quoted(where)
+	end
+	local line = table.concat(parts, " ")
+	if #line == 0 or #line > 65536 then
+		return nil
+	end
+	return line
+end
+
+local WHY = "This name has a line break or a control character, so a terminal cannot be given it"
+
+-- What a drag of the name at `where` carries out of the view: the names marked, where it is one of them, else itself.
+local group = nil
+function files.carry_of(where, marked_here)
+	local line = nil
+	if marked_here then
+		if group == nil then
+			group = { line = files.line_of(files.marked()) }
+		end
+		line = group.line
+	else
+		line = files.line_of({ where })
+	end
+	return line ~= nil and { text = line } or nil
+end
+
+-- What a name of the folder that is open carries out of the view, and the tip it has where it cannot.
+function files.prepare(entry)
+	entry.carry = files.carry_of(entry.path, S.list.marks[entry.name] == true and not in_tree())
+	-- The tip is for the name that has a break of a line or a control character, not for one whose group is too long.
+	entry.tip = not carriable(entry.path) and WHY or nil
+end
+
+-- The names of the folder that is open are given their carry again, as the marks are.
+function files.refresh_carry()
+	group = nil
+	if S.here == nil then
+		return
+	end
+	for place = 1, S.here.total do
+		local entry = S.items[place]
+		if entry ~= nil then
+			files.prepare(entry)
+		end
+	end
+end
+
+-- The marks changed: what the views are made of is made again.
+function files.marks_changed()
+	files.refresh_carry()
+	S.version += 1
+end
+
+-- Nothing is marked.
+function files.unmark()
+	S.list.marks = {}
+	S.list.anchor = nil
+	S.tree.marks = {}
+	files.marks_changed()
+end
+
+-- The tip of the name at `where` where it cannot be in a line a terminal is given, else nil.
+function files.uncarriable_tip(where)
+	return not carriable(where) and WHY or nil
+end
+
+-- The words that say why the name the cursor is on cannot be dragged to a terminal, or nil.
+function files.uncarriable()
+	local entry = nav.cursor_entry()
+	if entry ~= nil and not carriable(entry.path) then
+		return WHY
+	end
+	return nil
+end
+
+-- --- What the views are given -------------------------------------------------------------------------------------
+
+-- The entry a row of a view stands for: a list's item is the entry, a tile has it, a tree's is made of the path.
+local function entry_of(item)
+	if item.entry ~= nil then
+		return item.entry
+	elseif item.path ~= nil then
+		return item
+	end
+	return item.key ~= nil and nav.entry_of_path(item.key) or nil
+end
+
+-- The props of a list, tiles or tree (`shown`: "tree" or anything else) that make names markable and draggable where
+-- the kit can: an older kit has a single choice and no drag, and the page does as it did.
+function files.props(shown)
+	local props = {}
+	if kit.carries(shown == "tree" and "ui.tree.multi" or "ui.list.range") then
+		props.multi = true
+	end
+	if kit.carries("ui.list.drag") then
+		props.drag = true
+		props.drop = function(item)
+			local entry = entry_of(item)
+			return entry ~= nil and entry.dir == true
+		end
+	end
+	return props
+end
+
+-- --- Words ----------------------------------------------------------------------------------------------------------
+
+local function many(count)
+	return count == 1 and "1 name" or (count .. " names")
+end
+
+-- --- The work -------------------------------------------------------------------------------------------------------
+
+-- What is told when the program answers a transfer, a receive or a trash: the failures, what was done, and what
+-- is in the way (which is asked about, and `again(extra)` does it again with what the person said). The reply.
+local function told_of(told, err, past, again)
+	if err ~= nil then
+		kit.toast(kit.said(err), "bad")
+		return true
+	end
+	if told.failed ~= nil and #told.failed > 0 then
+		local first = told.failed[1]
+		kit.toast(first.name .. ": " .. (first.message or first.code), "bad")
+	end
+	local done = told.done ~= nil and #told.done or told.trashed or 0
+	if told.stopped then
+		kit.toast("Stopped after " .. many(done), "warn")
+	elseif done > 0 then
+		kit.toast(past .. " " .. many(done), "ok")
+	end
+	if told.exists ~= nil and #told.exists > 0 then
+		local names = {}
+		for _, each in told.exists do
+			names[#names + 1] = each.name
+		end
+		S.ask = { kind = "exists", names = names, exists = told.exists, again = again }
+		S.overlay = "ask"
+	end
+	if done > 0 then
+		files.unmark()
+	end
+	nav.refresh()
+	return true
+end
+
+-- Hears how far the program's work has come.
+local function progress(report)
+	if S.busy ~= nil then
+		S.busy.done, S.busy.total, S.busy.note = report.done, report.total, report.note
+	end
+	return true
+end
+
+-- Moves or copies the names at `paths` into the folder `to`. `how`: copy, replace, keep_both.
+function files.transfer(paths, to, how)
+	how = how or {}
+	-- The work is noted before it is asked for: an answer that comes at once ends it, and is not noted after.
+	local busy = { words = how.copy and "Copying" or "Moving", done = 0, total = #paths }
+	S.busy = busy
+	busy.handle = kit.call("transfer", {
+		paths = paths,
+		to = to,
+		copy = how.copy or nil,
+		replace = how.replace or nil,
+		keep_both = how.keep_both or nil,
+	}, function(told, err)
+		if S.busy == busy then
+			S.busy = nil
+		end
+		return told_of(told, err, how.copy and "Copied" or "Moved", function(extra)
+			local rest = {}
+			for _, each in told.exists do
+				rest[#rest + 1] = each.path
+			end
+			files.transfer(rest, to, { copy = how.copy, replace = extra.replace, keep_both = extra.keep_both })
+		end)
+	end, progress)
+	return true
+end
+
+-- Writes what was dropped on the view into the folder `to`.
+function files.receive(given, to, how)
+	how = how or {}
+	local list = {}
+	for _, each in given do
+		-- A name the terminal did not give is the last part of the path it did.
+		local name = each.name or (each.path ~= nil and string.match(each.path, "[^/]+$")) or nil
+		if name ~= nil then
+			list[#list + 1] = { handle = each.handle, name = name, size = each.size, path = each.path }
+		end
+	end
+	if #list == 0 then
+		return true
+	end
+	local busy = { words = "Adding", done = 0, total = #list }
+	S.busy = busy
+	busy.handle = kit.call("receive", {
+		files = list,
+		to = to,
+		replace = how.replace or nil,
+		keep_both = how.keep_both or nil,
+	}, function(told, err)
+		if S.busy == busy then
+			S.busy = nil
+		end
+		return told_of(told, err, "Added", function(extra)
+			local rest = {}
+			for _, each in told.exists do
+				rest[#rest + 1] = list[each.index]
+			end
+			files.receive(rest, to, extra)
+		end)
+	end, progress)
+	return true
+end
+
+-- The work that is going is given up (what was done stays, and undo takes it back). What the program answers after it is
+-- given up is not told, so the page says it stopped and reads the folder again itself.
+function files.cancel()
+	if S.busy ~= nil and S.busy.handle ~= nil then
+		b.cancel(S.busy.handle)
+		S.busy = nil
+		kit.toast("Stopped", "warn", 2)
+		files.unmark()
+		nav.refresh()
+	end
+	return true
+end
+
+-- A name dragged onto a folder of the view: `action` is the list's `move { keys, target, copy }`.
+function files.moved(action)
+	local paths = {}
+	for _, key in action.keys do
+		paths[#paths + 1] = path_of(key)
+	end
+	return files.transfer(paths, path_of(action.target), { copy = action.copy })
+end
+
+-- --- Copy, cut and paste ------------------------------------------------------------------------------------------
+
+function files.copy(cut)
+	local paths = files.targets()
+	if #paths == 0 then
+		return true
+	end
+	S.clip = { paths = paths, cut = cut == true }
+	kit.toast(many(#paths) .. (cut and " cut" or " copied"), "ok", 2)
+	return true
+end
+
+function files.paste()
+	local clip = S.clip
+	if clip == nil or S.here == nil then
+		return true
+	end
+	if clip.cut then
+		S.clip = nil
+	end
+	return files.transfer(clip.paths, S.here.dir, { copy = not clip.cut })
+end
+
+-- --- The trash, new folders, names and undo ---------------------------------------------------------------------
+
+function files.trash()
+	local paths = files.targets()
+	if #paths == 0 then
+		return true
+	end
+	kit.call("trash", { paths = paths }, function(told, err)
+		return told_of(told, err, "Moved to the trash:", nil)
+	end)
+	return true
+end
+
+function files.undo(again)
+	kit.call(again and "redo" or "undo", {}, function(told, err)
+		if err ~= nil then
+			kit.toast(kit.said(err), "bad")
+		elseif told.none then
+			kit.toast(again and "There is nothing to do again" or "There is nothing to undo", "warn", 2)
+		else
+			kit.toast(told.title .. (again and ": done again" or ": taken back"), "ok")
+			files.unmark()
+			nav.refresh()
+		end
+		return true
+	end)
+	return true
+end
+
+function files.new_folder()
+	S.ask = { kind = "mkdir", value = "untitled folder" }
+	S.overlay = "ask"
+	return true
+end
+
+function files.rename()
+	local entry = nav.cursor_entry()
+	if entry == nil then
+		return true
+	end
+	S.ask = { kind = "rename", path = entry.path, value = entry.name, name = entry.name }
+	S.overlay = "ask"
+	return true
+end
+
+-- --- What is opened elsewhere --------------------------------------------------------------------------------------
+
+local function launch(params)
+	kit.call("launch", params, function(told, err)
+		if err ~= nil then
+			kit.toast(kit.said(err), "bad")
+		elseif told.how == "send" then
+			local entry = nav.entry_of_path(params.path)
+			S.ask = { kind = "send", path = params.path, name = entry ~= nil and entry.name or params.path }
+			S.overlay = "ask"
+		end
+		return true
+	end)
+	return true
+end
+
+-- Enter on a file: text in an editor, anything else in the system's program, or saved on this computer from a server.
+function files.enter(entry)
+	return launch({ action = "enter", path = entry.path })
+end
+
+function files.edit()
+	local entry = nav.cursor_entry()
+	if entry == nil or entry.dir then
+		return true
+	end
+	return launch({ action = "edit", path = entry.path })
+end
+
+function files.terminal()
+	if S.here == nil then
+		return true
+	end
+	return launch({ action = "terminal", dir = S.here.dir })
+end
+
+-- The place the person chose in the Save panel: the file of the server goes there.
+function files.saving(event)
+	local path = S.sending
+	S.sending = nil
+	if event.handle == nil or path == nil then
+		return true
+	end
+	kit.call("send", { handle = event.handle, path = path }, function(_, err)
+		if err ~= nil then
+			kit.toast(kit.said(err), "bad")
+		else
+			kit.toast("Saved on this computer", "ok")
+		end
+		return true
+	end)
+	return true
+end
+
+-- --- Files dragged in from another program ---------------------------------------------------------------------
+
+-- The view whose rows take the drop, and its state.
+local function drop_view()
+	local view = act.view()
+	if view == "tree" then
+		return "tree", S.tree
+	elseif view == "icons" then
+		return "tiles", S.list
+	end
+	return kit.LIST, S.list
+end
+
+local function row_at(event)
+	if not kit.carries("ui.list.drag") or S.here == nil then
+		return nil
+	end
+	local id = drop_view()
+	return u:row_at(id, { x = event.x, y = event.y })
+end
+
+-- Files are over the page: the folder row they are over is marked as the one that takes them.
+function files.over(event)
+	local _, state = drop_view()
+	state.target = row_at(event)
+	return true
+end
+
+function files.left()
+	S.list.target = nil
+	S.tree.target = nil
+	return true
+end
+
+-- Files came down on the page: on a folder row they go into that folder, anywhere else into the folder that is open.
+function files.dropped(event)
+	if S.here == nil or event.source == "pick" then
+		return true
+	end
+	-- A paste has no place on the page: it goes into the folder that is open.
+	local key = event.source ~= "paste" and row_at(event) or nil
+	files.left()
+	local to = key ~= nil and path_of(key) or S.here.dir
+	local given = event.files
+	if given == nil or #given == 0 then
+		given = {}
+		for _, where in event.paths or {} do
+			given[#given + 1] = { path = where }
+		end
+	end
+	return files.receive(given, to)
+end
+
+-- --- The questions ---------------------------------------------------------------------------------------------------
+
+function files.view(root)
+	local ask = S.ask
+	if ask == nil then
+		return
+	end
+	local props = nil
+	if ask.kind == "exists" then
+		local shown = {}
+		for index, name in ask.names do
+			if index > 3 then
+				shown[#shown + 1] = "and " .. (#ask.names - 3) .. " more"
+				break
+			end
+			shown[#shown + 1] = name
+		end
+		props = {
+			title = #ask.names == 1 and "A name is taken" or (#ask.names .. " names are taken"),
+			message = table.concat(shown, ", ") .. (#ask.names == 1 and " is there already." or " are there already."),
+			actions = {
+				{ key = "keep", title = "Keep both", primary = true },
+				{ key = "replace", title = "Replace", danger = true },
+				{ key = "skip", title = "Skip" },
+			},
+		}
+	elseif ask.kind == "rename" or ask.kind == "mkdir" then
+		props = {
+			title = ask.kind == "rename" and "Rename" or "New folder",
+			input = { value = ask.value, label = "Name" },
+			actions = {
+				{ key = "ok", title = ask.kind == "rename" and "Rename" or "Make", primary = true },
+				{ key = "cancel", title = "Cancel" },
+			},
+		}
+	else
+		props = {
+			title = "Save " .. ask.name .. " on this computer?",
+			message = "This file is on a server, and nothing here can show it.",
+			actions = {
+				{ key = "save", title = "Save", primary = true },
+				{ key = "cancel", title = "Cancel" },
+			},
+		}
+	end
+	root:child(u:dialog("ask", props))
+end
+
+-- An answer of the question that was asked: whether it was one, and its reply.
+function files.action(action)
+	if action.from ~= "ask" then
+		return nil
+	end
+	local ask = S.ask
+	if action.kind ~= "answer" or ask == nil then
+		return nil
+	end
+	S.ask, S.overlay = nil, nil
+	local reply = u:focus(nil)
+	local key = action.key
+	if ask.kind == "exists" then
+		if key == "keep" then
+			ask.again({ keep_both = true })
+		elseif key == "replace" then
+			ask.again({ replace = true })
+		end
+	elseif key == "ok" and ask.kind == "rename" then
+		local name = action.value or ""
+		if name ~= ask.name then
+			kit.call("rename", { path = ask.path, name = name }, function(_, err)
+				if err ~= nil then
+					kit.toast(kit.said(err), "bad")
+				end
+				nav.refresh(err == nil and name or nil)
+				return true
+			end)
+		end
+	elseif key == "ok" and ask.kind == "mkdir" then
+		local name = action.value or ""
+		kit.call("mkdir", { dir = S.here.dir, name = name }, function(_, err)
+			if err ~= nil then
+				kit.toast(kit.said(err), "bad")
+			end
+			nav.refresh(err == nil and name or nil)
+			return true
+		end)
+	elseif key == "save" and ask.kind == "send" then
+		S.sending = ask.path
+		reply = b.merge(reply, { save = { name = ask.name } })
+	end
+	return reply
+end
+
+act.prepare = files.prepare
+act.marks_changed = files.marks_changed
+
+return files

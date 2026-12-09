@@ -6,6 +6,7 @@ local kit = require("../lib/kit")
 local kinds = require("../lib/kinds")
 local nav = require("./nav")
 local thumbs = require("./thumbs")
+local files = require("./files")
 
 local b, u, S, act = kit.b, kit.u, kit.S, kit.act
 
@@ -30,7 +31,8 @@ local function items_of()
 		if entry == nil then
 			break
 		end
-		items[#items + 1] = { key = entry.name, title = entry.name, entry = entry, tip = entry.name }
+		items[#items + 1] =
+			{ key = entry.name, title = entry.name, entry = entry, tip = entry.tip or entry.name, carry = entry.carry }
 	end
 	return items, total > MOST
 end
@@ -42,7 +44,7 @@ local function tile(item, _, _)
 	local picture = b.div():w_full():h(52):no_shrink():items_center():justify_center()
 	local small = S.thumbs[entry.path]
 	if not entry.dir then
-		thumbs.want(entry.path, string.lower(string.match(entry.name, "%.([^.]+)$") or ""))
+		thumbs.want(entry.path, string.lower(string.match(entry.name, "%.([^.]+)$") or ""), entry.name)
 	end
 	if small ~= nil then
 		picture:child(b.image(small.name):size(64, 52):fit("contain"):role("image"):label(entry.name))
@@ -76,15 +78,15 @@ function tiles.view()
 	if S.here.total == 0 then
 		return box:child(act.empty_words())
 	end
-	box:child(u:tiles(ID, {
-		items = made.items,
-		state = S.list,
-		tile = tile,
-		tile_width = TILE,
-		tile_height = TILE,
-		active = true,
-		container_name = "Files",
-	}))
+	local props = files.props("tiles")
+	props.items = made.items
+	props.state = S.list
+	props.tile = tile
+	props.tile_width = TILE
+	props.tile_height = TILE
+	props.active = true
+	props.container_name = "Files"
+	box:child(u:tiles(ID, props))
 	if made.more then
 		box:child(
 			b.div():px(12):py(6):no_shrink():child(
@@ -106,6 +108,10 @@ function tiles.action(action)
 		act.cursor_moved()
 	elseif action.kind == "open" then
 		return act.open_item(action.key)
+	elseif action.kind == "mark" then
+		act.marks_changed()
+	elseif action.kind == "move" then
+		return files.moved(action)
 	end
 	return true
 end

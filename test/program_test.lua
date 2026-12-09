@@ -5,10 +5,60 @@ local pencere = require("pencere")
 local test = require("pencere.test")
 local expect = test.expect
 local calls = require("calls")
+local ops = require("ops")
 local fs, path, process = pencere.fs, pencere.path, pencere.process
+
+-- What leaves the program is a stand-in in every test: a trash that is a folder of the test's, an editor, a terminal
+-- and a system program that only say what they were asked, and no file given by a terminal.
+local trash_dir = path.join(fs.realpath(pencere.os.tmpdir()), "lspen-test-trash-" .. pencere.random.hex(4))
+local trashed_count = 0
+local launched = {}
+local function stand_in()
+	-- The trash of the test is its own and empty at the start of each test.
+	if fs.exists(trash_dir) then
+		fs.remove(trash_dir, { recursive = true })
+	end
+	fs.mkdir(trash_dir, { parents = true })
+	ops.trash = function(where)
+		trashed_count += 1
+		local into = path.join(trash_dir, trashed_count .. "-" .. path.basename(where))
+		fs.move(where, into)
+		return { path = into, from = where }
+	end
+	ops.untrash = function(entry)
+		if fs.exists(entry.from) then
+			error({ code = "exists", message = "something is there now" })
+		end
+		fs.move(entry.path, entry.from)
+	end
+	ops.receive = function(handle, to, options)
+		fs.write(to, "received:" .. tostring(handle))
+		return 9
+	end
+	ops.send = function(handle, from)
+		launched[#launched + 1] = { send = handle, from = from }
+		return 1
+	end
+	ops.run = function(argv, cwd)
+		launched[#launched + 1] = { argv = argv, cwd = cwd }
+		return { ok = true, stdout = "", stderr = "" }
+	end
+	ops.handoff = function(options)
+		launched[#launched + 1] = { handoff = options.argv, cwd = options.cwd }
+		return { view = true }
+	end
+	ops.which = function(name)
+		return launched.has ~= nil and launched.has[name] or nil
+	end
+	ops.getenv = function(name)
+		return launched.env ~= nil and launched.env[name] or nil
+	end
+end
+stand_in()
 
 -- A program that remembers in a folder of its own, and the folder it looks at.
 local function started(root)
+	stand_in()
 	local config = path.join(test.temp_dir(), "config")
 	local app = calls.new({ config = config, start = root })
 	return app, config
@@ -343,4 +393,311 @@ test("a small picture is made of a drawing, none of a text, and a folder that is
 		after.thumbs[drawing] ~= nil and after.thumbs[drawing].name ~= told.thumbs[drawing].name,
 		"the picture is made again where the folder is open again"
 	)
+end)
+
+-- The names a folder has, in the order of the filesystem sorted.
+local function listing(dir)
+	local out = {}
+	for _, entry in ipairs(fs.list(dir)) do
+		out[#out + 1] = entry.name
+	end
+	table.sort(out)
+	return out
+end
+
+test("two names are moved into a folder, copied where asked, and undo and redo put them as they were", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local told = run(
+		app,
+		"transfer",
+		{ paths = { path.join(root, "a.txt"), path.join(root, "b.txt") }, to = path.join(root, "docs") }
+	)
+	expect(#told.done):to_be(2)
+	expect(fs.exists(path.join(root, "docs", "a.txt"))):to_be(true)
+	expect(fs.exists(path.join(root, "a.txt"))):to_be(false)
+	run(app, "transfer", { paths = { path.join(root, "docs", "a.txt") }, to = path.join(root, "src"), copy = true })
+	expect(fs.exists(path.join(root, "docs", "a.txt"))):to_be(true)
+	expect(fs.read(path.join(root, "src", "a.txt"))):to_be("alpha")
+	expect(run(app, "undo").title):to_be("Copied 1 name")
+	expect(fs.exists(path.join(root, "src", "a.txt"))):to_be(false)
+	expect(run(app, "undo").title):to_be("Moved 2 names")
+	expect(fs.exists(path.join(root, "a.txt"))):to_be(true)
+	expect(fs.exists(path.join(root, "b.txt"))):to_be(true)
+	expect(run(app, "redo").title):to_be("Moved 2 names")
+	expect(fs.exists(path.join(root, "docs", "b.txt"))):to_be(true)
+	expect(run(app, "undo").title):to_be("Moved 2 names")
+	expect(run(app, "undo").none):to_be(true)
+end)
+
+test(
+	"a name that is taken is never written over without being asked, and what is replaced goes to the trash and comes back",
+	function()
+		local root = tree()
+		fs.write(path.join(root, "docs", "a.txt"), "other")
+		local app = started(root)
+		run(app, "open", { dir = root })
+		local told = run(
+			app,
+			"transfer",
+			{ paths = { path.join(root, "a.txt"), path.join(root, "b.txt") }, to = path.join(root, "docs") }
+		)
+		expect(#told.exists):to_be(1)
+		expect(told.exists[1].name):to_be("a.txt")
+		expect(#told.done):to_be(1)
+		expect(fs.read(path.join(root, "docs", "a.txt"))):to_be("other")
+		expect(fs.exists(path.join(root, "a.txt"))):to_be(true)
+		-- Asked to keep both, the one that came is named another way.
+		told = run(app, "transfer", { paths = { told.exists[1].path }, to = path.join(root, "docs"), keep_both = true })
+		expect(fs.read(path.join(root, "docs", "a 2.txt"))):to_be("alpha")
+		run(app, "undo")
+		-- Asked to replace, what was there is in the trash, and undo brings both.
+		run(app, "transfer", { paths = { path.join(root, "a.txt") }, to = path.join(root, "docs"), replace = true })
+		expect(fs.read(path.join(root, "docs", "a.txt"))):to_be("alpha")
+		expect(#listing(trash_dir) > 0):to_be(true)
+		run(app, "undo")
+		expect(fs.read(path.join(root, "docs", "a.txt"))):to_be("other")
+		expect(fs.read(path.join(root, "a.txt"))):to_be("alpha")
+	end
+)
+
+test("a copy in the folder it is in is named another way, and a move there changes nothing", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local told = run(app, "transfer", { paths = { path.join(root, "a.txt") }, to = root, copy = true })
+	expect(#told.exists):to_be(0)
+	expect(fs.read(path.join(root, "a 2.txt"))):to_be("alpha")
+	told = run(app, "transfer", { paths = { path.join(root, "b.txt") }, to = root })
+	expect(#told.done):to_be(0)
+	expect(fs.exists(path.join(root, "b.txt"))):to_be(true)
+	-- A folder into itself is the system's refusal, told as a failure of that name.
+	told = run(app, "transfer", { paths = { path.join(root, "docs") }, to = path.join(root, "docs") })
+	expect(#told.done):to_be(0)
+end)
+
+test(
+	"names go to the trash of the test and come back, and the names a folder or a file can have are one part",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		local told = run(app, "trash", { paths = { path.join(root, "a.txt"), path.join(root, "nothing") } })
+		expect(told.trashed):to_be(1)
+		expect(#told.failed):to_be(1)
+		expect(fs.exists(path.join(root, "a.txt"))):to_be(false)
+		expect(#listing(trash_dir) > 0):to_be(true)
+		expect(run(app, "undo").title):to_be("Moved 1 name to the trash")
+		expect(fs.exists(path.join(root, "a.txt"))):to_be(true)
+		local made = run(app, "mkdir", { dir = root, name = "new" })
+		expect(made.path):to_be(path.join(root, "new"))
+		expect(pcall(run, app, "mkdir", { dir = root, name = "new" })):to_be(false)
+		for _, bad in ipairs({ "", ".", "..", "a/b", "a\nb" }) do
+			expect(pcall(run, app, "mkdir", { dir = root, name = bad })):to_be(false)
+			expect(pcall(run, app, "rename", { path = path.join(root, "a.txt"), name = bad })):to_be(false)
+		end
+		run(app, "undo")
+		expect(fs.exists(path.join(root, "new"))):to_be(false)
+		run(app, "rename", { path = path.join(root, "a.txt"), name = "z.txt" })
+		expect(fs.exists(path.join(root, "z.txt"))):to_be(true)
+		expect(pcall(run, app, "rename", { path = path.join(root, "z.txt"), name = "b.txt" })):to_be(false)
+		run(app, "undo")
+		expect(fs.exists(path.join(root, "a.txt"))):to_be(true)
+	end
+)
+
+test("what is dropped on the view is written where it came down, from where it is or from its bytes", function()
+	local root = tree()
+	local outside = fs.realpath(test.temp_dir())
+	fs.write(path.join(outside, "x.txt"), "ex")
+	fs.mkdir(path.join(outside, "dir"))
+	fs.write(path.join(outside, "dir", "in.txt"), "in")
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local told = run(app, "receive", {
+		files = {
+			{ name = "x.txt", path = path.join(outside, "x.txt"), size = 2 },
+			{ name = "dir", path = path.join(outside, "dir") },
+			{ name = "from-bytes.txt", handle = "abc", size = 4 },
+		},
+		to = path.join(root, "docs"),
+	})
+	expect(#told.done):to_be(3)
+	expect(fs.read(path.join(root, "docs", "x.txt"))):to_be("ex")
+	expect(fs.read(path.join(root, "docs", "dir", "in.txt"))):to_be("in")
+	expect(fs.read(path.join(root, "docs", "from-bytes.txt"))):to_be("received:abc")
+	told = run(
+		app,
+		"receive",
+		{ files = { { name = "x.txt", path = path.join(outside, "x.txt") } }, to = path.join(root, "docs") }
+	)
+	expect(#told.exists):to_be(1)
+	expect(run(app, "undo").title):to_be("Added 3 names")
+	expect(fs.exists(path.join(root, "docs", "x.txt"))):to_be(false)
+end)
+
+test(
+	"a file is opened by what it is and where the pane is, the program named and the path a whole one (after the two dashes for bateri)",
+	function()
+		local root = tree()
+		local binary = path.join(root, "blob.bin")
+		fs.write(binary, "\0\1\2\255\254\255\0\0\0")
+		local app = started(root)
+		run(app, "open", { dir = root })
+		-- In a pane of bateri's with textpen: a pane beside this one.
+		launched.env = { BATERI_TAB_URL = "x" }
+		launched.has = { bateri = "/usr/bin/bateri", textpen = "/usr/bin/textpen" }
+		run(app, "launch", { action = "enter", path = path.join(root, "a.txt") })
+		expect(launched[#launched].argv):to_equal({
+			"bateri",
+			"split",
+			"--right",
+			"--focus",
+			"--cwd",
+			root,
+			"--",
+			"textpen",
+			path.join(root, "a.txt"),
+		})
+		run(app, "launch", { action = "terminal" })
+		expect(launched[#launched].argv):to_equal({ "bateri", "split", "--below", "--focus", "--cwd", root })
+		-- Out of bateri: the pane is given to the editor, or to the shell.
+		launched.env = { EDITOR = "vi -n", SHELL = "/bin/zsh" }
+		launched.has = {}
+		run(app, "launch", { action = "edit", path = path.join(root, "b.txt") })
+		expect(launched[#launched].handoff):to_equal({ "vi", "-n", path.join(root, "b.txt") })
+		run(app, "launch", { action = "terminal" })
+		expect(launched[#launched].handoff):to_equal({ "/bin/zsh" })
+		launched.env = {}
+		expect(pcall(run, app, "launch", { action = "edit", path = path.join(root, "b.txt") })):to_be(false)
+		-- What is not text is the system's, and from a server it is sent to the person's machine.
+		launched.has = { open = "/usr/bin/open" }
+		run(app, "launch", { action = "enter", path = binary })
+		expect(launched[#launched].argv):to_equal({ "/usr/bin/open", binary })
+		expect(pcall(run, app, "launch", { action = "enter", path = path.join(root, "docs") })):to_be(false)
+		-- From a server it is sent to the machine of the person, by the Save panel of the terminal.
+		launched.env = { SSH_CONNECTION = "1.2.3.4 5 6.7.8.9 22" }
+		expect(run(app, "launch", { action = "enter", path = binary }).how):to_be("send")
+		run(app, "send", { handle = "h1", path = binary })
+		expect(launched[#launched].send):to_be("h1")
+	end
+)
+
+test("a transfer the person gave up keeps what was done, says it stopped, and undo takes that back", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local given_up = call()
+	given_up.cancelled = true
+	local told = app.calls.transfer.run({
+		paths = { path.join(root, "a.txt"), path.join(root, "b.txt") },
+		to = path.join(root, "docs"),
+	}, given_up)
+	expect(told.stopped):to_be(true)
+	expect(#told.done):to_be(1)
+	expect(fs.exists(path.join(root, "docs", "a.txt"))):to_be(true)
+	expect(fs.exists(path.join(root, "b.txt"))):to_be(true)
+	expect(run(app, "undo").title):to_be("Moved 1 name")
+	expect(fs.exists(path.join(root, "a.txt"))):to_be(true)
+end)
+
+test("the trash of the tests is emptied when they are over", function()
+	if fs.exists(trash_dir) then
+		fs.remove(trash_dir, { recursive = true })
+	end
+	expect(fs.exists(trash_dir)):to_be(false)
+end)
+
+test("the parameters the page sends are the ones the program checks, and what is not one is turned away", function()
+	local app = started(tree())
+	local schema = pencere.schema
+	local calls = app.calls
+	local good = {
+		transfer = { paths = { "/a/b", "/a/c" }, to = "/d", copy = true, keep_both = true },
+		receive = {
+			files = { { handle = "ab12", name = "x.txt", size = 3.0, path = "/o/x.txt" }, { name = "y" } },
+			to = "/d",
+		},
+		trash = { paths = { "/a/b" } },
+		mkdir = { dir = "/a", name = "new" },
+		rename = { path = "/a/b", name = "c" },
+		launch = { action = "enter", path = "/a/b" },
+		send = { handle = "h", path = "/a/b" },
+	}
+	for name, params in pairs(good) do
+		expect(pcall(schema.check, calls[name].params, params)):to_be(true)
+	end
+	expect(pcall(schema.check, calls.transfer.params, { paths = "/a", to = "/d" })):to_be(false)
+	expect(pcall(schema.check, calls.launch.params, { action = "format" })):to_be(false)
+	expect(pcall(schema.check, calls.mkdir.params, { dir = "/a" })):to_be(false)
+end)
+
+test(
+	"redo does not write over a name that has come to be there since, and an undo that failed stays to be done again",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		run(app, "transfer", { paths = { path.join(root, "a.txt") }, to = path.join(root, "docs") })
+		run(app, "undo")
+		-- Another file is where the name would go again: redo leaves it be.
+		fs.write(path.join(root, "docs", "a.txt"), "someone's")
+		expect(pcall(run, app, "redo")):to_be(false)
+		expect(fs.read(path.join(root, "docs", "a.txt"))):to_be("someone's")
+		expect(fs.read(path.join(root, "a.txt"))):to_be("alpha")
+		-- An undo that cannot be done whole stays, and does what is left when it can.
+		fs.remove(path.join(root, "docs", "a.txt"))
+		run(
+			app,
+			"transfer",
+			{ paths = { path.join(root, "a.txt"), path.join(root, "b.txt") }, to = path.join(root, "docs") }
+		)
+		fs.write(path.join(root, "b.txt"), "in the way")
+		expect(pcall(run, app, "undo")):to_be(false)
+		expect(fs.exists(path.join(root, "a.txt"))):to_be(true)
+		fs.remove(path.join(root, "b.txt"))
+		expect(run(app, "undo").title):to_be("Moved 2 names")
+		expect(fs.read(path.join(root, "b.txt"))):to_be("bravo!")
+	end
+)
+
+test(
+	"a name that came by its bytes is back when it is done again, and a folder cannot go over itself or what holds it",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		local to = path.join(root, "docs")
+		run(app, "receive", { files = { { name = "bytes.txt", handle = "h9", size = 4 } }, to = to })
+		expect(run(app, "undo").title):to_be("Added 1 name")
+		expect(fs.exists(path.join(to, "bytes.txt"))):to_be(false)
+		expect(run(app, "redo").title):to_be("Added 1 name")
+		expect(fs.read(path.join(to, "bytes.txt"))):to_be("received:h9")
+		-- A folder is not put into itself or into what it holds.
+		local told = run(app, "transfer", { paths = { to }, to = to })
+		expect(told.failed[1].code):to_be("invalid")
+		fs.mkdir(path.join(to, "inner"))
+		told = run(app, "transfer", { paths = { to }, to = path.join(to, "inner") })
+		expect(told.failed[1].code):to_be("invalid")
+		expect(#told.done):to_be(0)
+		-- Replacing the folder that holds the name does not trash the name with it.
+		fs.mkdir(path.join(root, "x"))
+		fs.write(path.join(root, "x", "x"), "inside")
+		told = run(app, "transfer", { paths = { path.join(root, "x", "x") }, to = root, replace = true })
+		expect(told.failed[1].code):to_be("invalid")
+		expect(fs.read(path.join(root, "x", "x"))):to_be("inside")
+	end
+)
+
+test("a file that is not a plain file is not opened: a pipe would be waited on for ever", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local pipe = path.join(root, "pipe")
+	local made = process.run({ argv = { "mkfifo", pipe }, timeout = 5 })
+	if made.ok then
+		expect(pcall(run, app, "launch", { action = "enter", path = pipe })):to_be(false)
+		expect(pcall(run, app, "launch", { action = "edit", path = pipe })):to_be(false)
+	end
 end)

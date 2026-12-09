@@ -21,4 +21,11 @@ previous one did.
   it), a tree (a folder opens in place) and icons (a small picture for a picture or a PDF, the kind's icon for the
   rest). The four buttons are always in the same place, and the view you chose is the one lspen opens with next time.
   A terminal older than icons shows that button faint.
+- **Marking, moving and copying.** Mark names in any of the four views, drag them onto a folder to move them or onto a
+  terminal pane to type their paths there. `⌘C`, `⌘X` and `⌘V` copy and move too, and `⌘Z` takes the last change back.
+  A name that is taken is never written over without asking.
+- **Dropping files in.** Files dragged in from another program go into the folder they come down on, or the open one.
+- **The trash, new folders and names.** `⌘⌫` moves names to the trash, `⌥⌘N` makes a folder and `F2` renames.
+- **Open elsewhere.** `Enter` opens a file (in textpen beside the pane in bateri, in `$EDITOR`, or the system's own
+  program; a file of a server is saved on this computer), `⌘E` edits any file, and `⌘J` opens a terminal here.
 - **Narrow panes** put the preview away first, then the places, and the four view buttons become one menu.

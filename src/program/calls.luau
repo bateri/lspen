@@ -6,6 +6,7 @@
 local pencere = require("@pencere")
 local fs, path, schema, text = pencere.fs, pencere.path, pencere.schema, pencere.text
 local folder = require("folder")
+local ops = require("ops")
 local places = require("places")
 local preview = require("preview")
 local settings = require("settings")
@@ -56,6 +57,9 @@ function calls.new(options: { config: string?, start: string? }?)
 		local base = state.open ~= nil and state.open.dir or fs.cwd()
 		return path.normalize(path.is_absolute(expanded) and expanded or path.join(base, expanded))
 	end
+
+	-- What was done to the files, to be undone and done again.
+	local history = ops.history()
 
 	local function how(): folder.Arrange
 		return {
@@ -138,7 +142,7 @@ function calls.new(options: { config: string?, start: string? }?)
 				home = home ~= nil and text.to_wire(home) or nil,
 				host = pencere.os.hostname(),
 				user = pencere.os.username(),
-				remote = pencere.env.get("SSH_CONNECTION") ~= nil,
+				remote = ops.getenv("SSH_CONNECTION") ~= nil,
 				kept = state.kept,
 			}
 		end,
@@ -281,6 +285,142 @@ function calls.new(options: { config: string?, start: string? }?)
 			end
 			settings.save(state.kept, config)
 			return {}
+		end,
+	}
+
+	-- The paths of the page (wire text) as the program reads them.
+	local function paths_of(wire: { string }): { string }
+		local out = {}
+		for _, each in wire do
+			table.insert(out, text.from_wire(each))
+		end
+		return out
+	end
+
+	-- Moves or copies names into a folder: what is taken there is left and told in `exists`, until the page says
+	-- to `replace` it (the name in the way goes to the trash) or to `keep_both`. Given up, it stops at the next name or
+	-- the next step of a copy (`call.cancelled` is asked, the task is not cancelled: what it has begun it ends, so that
+	-- what was done is told to undo) and what was done stays.
+	served.transfer = {
+		params = schema.object({
+			paths = schema.array(schema.string()),
+			to = schema.string(),
+			copy = schema.optional(schema.boolean),
+			replace = schema.optional(schema.boolean),
+			keep_both = schema.optional(schema.boolean),
+		}),
+		run = function(p: any, call: any)
+			local to = resolve(p.to)
+			return ops.transfer(
+				history,
+				paths_of(p.paths),
+				to,
+				{ copy = p.copy, replace = p.replace, keep_both = p.keep_both },
+				call
+			)
+		end,
+	}
+
+	-- What the person dropped on the view, written into a folder. `files` are `{ handle?, name, size?, path? }`.
+	served.receive = {
+		params = schema.object({
+			files = schema.array(schema.object({
+				handle = schema.optional(schema.string()),
+				name = schema.string(),
+				size = schema.optional(schema.number()),
+				path = schema.optional(schema.string()),
+			})),
+			to = schema.string(),
+			replace = schema.optional(schema.boolean),
+			keep_both = schema.optional(schema.boolean),
+		}),
+		run = function(p: any, call: any)
+			return ops.receive_files(
+				history,
+				p.files,
+				resolve(p.to),
+				{ replace = p.replace, keep_both = p.keep_both },
+				call
+			)
+		end,
+	}
+
+	served.trash = {
+		params = schema.object({ paths = schema.array(schema.string()) }),
+		run = function(p: any)
+			return ops.to_trash(history, paths_of(p.paths))
+		end,
+	}
+
+	served.mkdir = {
+		params = schema.object({ dir = schema.string(), name = schema.string() }),
+		run = function(p: any)
+			return ops.make_folder(history, resolve(p.dir), text.from_wire(p.name))
+		end,
+	}
+
+	served.rename = {
+		params = schema.object({ path = schema.string(), name = schema.string() }),
+		run = function(p: any)
+			return ops.rename(history, text.from_wire(p.path), text.from_wire(p.name))
+		end,
+	}
+
+	served.undo = {
+		run = function(_: any)
+			return history.undo()
+		end,
+	}
+
+	served.redo = {
+		run = function(_: any)
+			return history.redo()
+		end,
+	}
+
+	-- Opens a file or a place elsewhere: `enter` is what Enter does to a file (text in an editor, the rest in the
+	-- system's program, or sent to the machine of the person from a server), `edit` the editor for any file, and
+	-- `terminal` a terminal in `dir`.
+	served.launch = {
+		params = schema.object({
+			action = schema.enum({ "enter", "edit", "terminal" }),
+			path = schema.optional(schema.string()),
+			dir = schema.optional(schema.string()),
+		}),
+		run = function(p: any)
+			local dir = p.dir ~= nil and resolve(p.dir) or opened().dir
+			if p.action == "terminal" then
+				return ops.terminal(dir)
+			end
+			if p.path == nil then
+				error(failure("invalid", "There is no file to open."))
+			end
+			-- A path that is always a whole one (it never begins with a dash), and only a plain file is read: a pipe or a
+			-- device would be waited on for ever.
+			local where = resolve(p.path)
+			local stat = fs.stat(where)
+			if stat == nil then
+				error(failure("not-found", "It is not there any more."))
+			elseif stat.kind == "dir" then
+				error(failure("invalid", "That is a folder."))
+			elseif stat.kind ~= "file" then
+				error(failure("invalid", "That is not a plain file."))
+			end
+			if p.action == "edit" or ops.is_text(where) then
+				return ops.edit(where, path.dirname(where))
+			elseif ops.getenv("SSH_CONNECTION") ~= nil then
+				return { how = "send" }
+			end
+			return ops.open_with_system(where)
+		end,
+	}
+
+	-- Writes a file to the place the person chose in the Save panel of the terminal (a file of a server, taken
+	-- to the machine of the person).
+	served.send = {
+		params = schema.object({ handle = schema.string(), path = schema.string() }),
+		run = function(p: any)
+			return { size = ops.send(p.handle, text.from_wire(p.path)) }
 		end,
 	}
 

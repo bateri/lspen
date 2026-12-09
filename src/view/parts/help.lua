@@ -11,7 +11,7 @@ local help = {}
 local SCROLL = "help/scroll"
 
 -- The groups of the card, in the order they stand in the table.
-local ORDER = { "Go", "View", "Sort", "Find", "Preview", "Help" }
+local ORDER = { "Go", "View", "Sort", "Find", "Edit", "Open", "Preview", "Help" }
 
 function help.is_open()
 	return S.overlay == "help"

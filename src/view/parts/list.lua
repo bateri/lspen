@@ -6,6 +6,7 @@ local kit = require("../lib/kit")
 local kinds = require("../lib/kinds")
 local format = require("../lib/format")
 local nav = require("./nav")
+local files = require("./files")
 
 local b, u, S, SIZE, act = kit.b, kit.u, kit.S, kit.SIZE, kit.act
 
@@ -161,16 +162,16 @@ function list.view(room, compact)
 		box:child(list.empty())
 		return box
 	end
-	box:child(u:list(LIST, {
-		items = S.items,
-		count = S.here.total,
-		state = S.list,
-		height = SIZE.row,
-		row = row_of(columns, compact),
-		container_name = "Files",
-		inset = 4,
-		active = true,
-	}))
+	local props = files.props("list")
+	props.items = S.items
+	props.count = S.here.total
+	props.state = S.list
+	props.height = SIZE.row
+	props.row = row_of(columns, compact)
+	props.container_name = "Files"
+	props.inset = 4
+	props.active = true
+	box:child(u:list(LIST, props))
 	return box
 end
 
@@ -186,6 +187,10 @@ function list.action(action)
 		return act.open_item(action.key)
 	elseif action.kind == "need" then
 		return nav.need(action.first, action.last)
+	elseif action.kind == "mark" then
+		act.marks_changed()
+	elseif action.kind == "move" then
+		return files.moved(action)
 	end
 	return true
 end

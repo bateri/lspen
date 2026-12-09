@@ -48,7 +48,7 @@ local function program(options)
 		desc = false,
 		hidden = false,
 		filter = "",
-		kept = { view = "list", side = true, preview = true },
+		kept = { view = options.view or "list", side = true, preview = true },
 	}
 
 	local function shown()
@@ -216,6 +216,123 @@ local function program(options)
 			disk = { total = 500000000000, free = 120000000000 },
 		}
 	end
+	-- The work on the files: each call changes `files` as the real program changes the folders, and says what it did.
+	local function split(where)
+		local dir, name = string.match(where, "^(.*)/([^/]+)$")
+		return dir == "" and "/" or dir, name
+	end
+	local function find(where)
+		local dir, name = split(where)
+		for index, entry in ipairs(files[dir] or {}) do
+			if entry.name == name then
+				return entry, index
+			end
+		end
+		return nil
+	end
+	local function clone(entry)
+		local copy = {}
+		for name, value in pairs(entry) do
+			copy[name] = value
+		end
+		return copy
+	end
+	local history = {}
+	function calls.transfer(params)
+		local done, exists = {}, {}
+		for _, from in ipairs(params.paths) do
+			local _, name = split(from)
+			local target = name
+			if find(params.to .. "/" .. name) ~= nil then
+				if params.keep_both then
+					target = name .. " 2"
+				elseif params.replace then
+					local _, index = find(params.to .. "/" .. name)
+					table.remove(files[params.to], index)
+				else
+					table.insert(exists, { name = name, path = from })
+					target = nil
+				end
+			end
+			if target ~= nil then
+				local entry, index = find(from)
+				local moved = clone(entry)
+				moved.name = target
+				if not params.copy then
+					table.remove(files[(split(from))], index)
+				end
+				table.insert(files[params.to], moved)
+				table.insert(done, { from = from, to = params.to .. "/" .. target })
+			end
+		end
+		table.insert(history, { done = done, copy = params.copy })
+		return { done = done, exists = exists, failed = {}, stopped = false, copy = params.copy }
+	end
+	function calls.receive(params)
+		local done, exists = {}, {}
+		for index, each in ipairs(params.files) do
+			if find(params.to .. "/" .. each.name) ~= nil and not params.replace and not params.keep_both then
+				table.insert(exists, { name = each.name, index = index })
+			else
+				table.insert(files[params.to], { name = each.name, size = each.size or 1, modified = 1 })
+				table.insert(done, { from = each.path or "", to = params.to .. "/" .. each.name })
+			end
+		end
+		return { done = done, exists = exists, failed = {}, stopped = false, copy = true }
+	end
+	function calls.trash(params)
+		local gone = 0
+		for _, where in ipairs(params.paths) do
+			local entry, index = find(where)
+			if entry ~= nil then
+				table.remove(files[(split(where))], index)
+				gone += 1
+			end
+		end
+		return { trashed = gone, failed = {} }
+	end
+	function calls.mkdir(params)
+		if find(params.dir .. "/" .. params.name) ~= nil then
+			error({ code = "exists", message = "A name is there already." })
+		end
+		table.insert(files[params.dir], { name = params.name, dir = true, size = 0, modified = 1 })
+		files[params.dir .. "/" .. params.name] = {}
+		return { path = params.dir .. "/" .. params.name }
+	end
+	function calls.rename(params)
+		local entry = find(params.path)
+		entry.name = params.name
+		return { path = (split(params.path)) .. "/" .. params.name }
+	end
+	function calls.undo()
+		local last = table.remove(history)
+		if last == nil then
+			return { none = true }
+		end
+		for _, each in ipairs(last.done) do
+			local entry, index = find(each.to)
+			local dir, name = split(each.to)
+			table.remove(files[dir], index)
+			if not last.copy then
+				local from_dir, from_name = split(each.from)
+				entry.name = from_name
+				table.insert(files[from_dir], entry)
+			end
+		end
+		return { title = last.copy and "Copied names" or "Moved names" }
+	end
+	function calls.redo()
+		return { none = true }
+	end
+	function calls.launch(params)
+		if options.remote and params.action == "enter" then
+			return { how = "send" }
+		end
+		return { how = "split" }
+	end
+	function calls.send(params)
+		return { size = 1 }
+	end
 	function calls.remember(params)
 		for name, value in pairs(params) do
 			state.kept[name] = value
@@ -227,7 +344,7 @@ end
 
 local function open(options)
 	local made = program(options)
-	local page = test.open({ calls = made.calls, size = { 1100, 700 } })
+	local page = test.open({ calls = made.calls, size = options and options.size or { 1100, 700 } })
 	return page, made
 end
 
@@ -698,7 +815,6 @@ test("in the tree a folder that is opened is read, its names are under it, and t
 	page:press("up")
 	page:press("up")
 	page:press("enter")
-	assert(page:says("report.txt") == false or true)
 	page:press("cmd+down")
 	says(page, "todo.md")
 	assert(called(page, "open", { dir = "/home/me/Documents" }), "a folder is gone into")
@@ -730,27 +846,27 @@ test(
 		for number = 1, 120 do
 			table.insert(files["/home/me"], { name = string.format("img%03d.png", number), size = 10, modified = 1 })
 		end
-		local page = open({ files = files })
-		switch(page, "Icons view")
-		page:resize(480, 400)
+		local page = open({ files = files, view = "icons", size = { 480, 400 } })
 		says(page, "Documents")
-		local asked = 0
-		for _, made in ipairs(page:calls("thumbs")) do
-			asked += #made.params.paths
-		end
-		assert(
-			asked > 0 and asked < 120,
-			"the pictures of the tiles that are drawn are asked of, not of all of them: " .. asked
-		)
-		assert(called(page, "thumbs", {}), "a call was made")
+		page:wait_for(function()
+			return #page:calls("thumbs") > 0
+		end)
+		local asked = {}
 		for _, made in ipairs(page:calls("thumbs")) do
 			for _, where in ipairs(made.params.paths) do
 				assert(
 					string.find(where, "%.png$") or string.find(where, "%.pdf$"),
 					where .. " has no picture to be had"
 				)
+				asked[where] = true
 			end
 		end
+		local count = 0
+		for _ in pairs(asked) do
+			count += 1
+		end
+		-- 400 points of tiles, 112 to a line, a few lines more than are in view: a viewport's worth, not the 121 names.
+		assert(count > 0 and count <= 30, "the pictures of the tiles that are drawn are asked of: " .. count)
 		-- Four tiles to a line in this room: the first line has the first four names, so the second begins at the fifth.
 		page:press("down")
 		assert(chosen(page:get_by_role("cell", { name = "img002.png" })), "a line down is four tiles on")
@@ -827,3 +943,386 @@ test("the four views are commands of the palette, and they have no keys", functi
 	assert(called(page, "remember", { view = "tree" }), "the third is the tree")
 	expect(page:get_by_role("tree")):to_exist()
 end)
+
+local function mark(page, ...)
+	for _, name in ipairs({ ... }) do
+		local box = page:get_by_role("option", { name = name }):bounds()
+		page:click_holding(box.x + 40, box.y + box.h / 2, "cmd")
+	end
+	page:hold("")
+end
+
+local function transfers(page)
+	return page:calls("transfer")
+end
+
+local function find_in(list, name)
+	for _, entry in ipairs(list) do
+		if entry.name == name then
+			return entry
+		end
+	end
+	return nil
+end
+
+-- What a transfer was asked of: the names and the folder.
+local function asked_of(page, method, at)
+	local made = page:calls(method)
+	return made[at or #made].params
+end
+
+test("two names marked are dragged onto a folder and both are moved; alt copies; undo brings them back", function()
+	local page, made = open()
+	mark(page, "archive.pdf", "main.rs")
+	expect(page):to_say("2 marked")
+	page:get_by_role("option", { name = "main.rs" }):drag_to(page:get_by_role("option", { name = "Documents" }))
+	says(page, "Moved 2 names")
+	local params = asked_of(page, "transfer")
+	expect(params.paths):to_equal({ "/home/me/archive.pdf", "/home/me/main.rs" })
+	expect(params.to):to_be("/home/me/Documents")
+	assert(params.copy == nil, "a drag is a move")
+	assert(#made.files["/home/me/Documents"] == 4, "both are in the folder now")
+	gone(page, "2 marked")
+	assert(page:get_by_role("option", { name = "archive.pdf" }):exists() == false, "and not in the list")
+	page:press("cmd+z")
+	says(page, "taken back")
+	assert(called(page, "undo", {}), "the page asked for undo")
+	page:wait_for(function()
+		return page:get_by_role("option", { name = "archive.pdf" }):exists()
+	end)
+	-- The names are copied by the keys: the copy leaves the name where it was. (A drag with alt held is a copy too: the
+	-- test host lets go of a modifier at the press of the pointer, so that is the kit's own test.)
+	mark(page, "notes.md")
+	page:press("cmd+c")
+	page:get_by_role("option", { name = "Documents" }):click()
+	page:press("enter")
+	says(page, "report.txt")
+	page:press("cmd+v")
+	says(page, "Copied 1 name")
+	expect(asked_of(page, "transfer").copy):to_be(true)
+end)
+
+test(
+	"the four views mark names the same way, and what is marked goes with the person from one view to another",
+	function()
+		local page = open()
+		mark(page, "archive.pdf", "notes.md")
+		switch(page, "Tree view")
+		expect(page):to_say("2 marked")
+		switch(page, "Icons view")
+		expect(page):to_say("2 marked")
+		switch(page, "Columns view")
+		expect(page):to_say("2 marked")
+		switch(page, "List view")
+		expect(page):to_say("2 marked")
+		page:press("cmd+backspace")
+		assert(called(page, "trash", {}), "the page asked for the trash")
+		expect(asked_of(page, "trash").paths):to_equal({ "/home/me/archive.pdf", "/home/me/notes.md" })
+	end
+)
+
+test("files dropped from another program go into the folder they come down on, or the open one", function()
+	local page, made = open()
+	page:get_by_id("files/row/Documents"):drop_files({ "/outside/x.txt", "/outside/y.txt" })
+	says(page, "Added 2 names")
+	local params = asked_of(page, "receive")
+	expect(params.to):to_be("/home/me/Documents")
+	expect(params.files[1].name):to_be("x.txt")
+	assert(#made.files["/home/me/Documents"] == 4)
+	-- Over a file it is no folder, and on the blank part of the list it is the open folder.
+	page:get_by_id("files"):drop_files({ "/outside/z.txt" })
+	page:wait_for(function()
+		return #page:calls("receive") == 2
+	end)
+	expect(asked_of(page, "receive").to):to_be("/home/me")
+end)
+
+test("files that only pass over a folder write nothing", function()
+	local page = open()
+	page:get_by_id("files/row/Documents"):drag_files_over(2)
+	page:get_by_id("files/row/Documents"):drag_files_over(2)
+	page:drag_files_away()
+	assert(#page:calls("receive") == 0, "nothing is written where files only passed")
+end)
+
+test("a name that is taken is asked about, and the person chooses to keep both or to replace", function()
+	local files = tree()
+	table.insert(files["/home/me/Documents"], { name = "notes.md", size = 1, modified = 1 })
+	local page = open({ files = files })
+	mark(page, "notes.md", "main.rs")
+	page:press("cmd+x")
+	page:press("enter")
+	says(page, "Documents")
+	page:press("cmd+v")
+	says(page, "A name is taken")
+	assert(page:says("notes.md is there already."), "the question says which name")
+	page:get_by_role("button", { name = "Keep both" }):click()
+	page:wait_for(function()
+		return #page:calls("transfer") == 2
+	end)
+	expect(asked_of(page, "transfer").keep_both):to_be(true)
+	expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/notes.md" })
+end)
+
+test("the answer replace is asked of the program as such", function()
+	local files = tree()
+	table.insert(files["/home/me/Documents"], { name = "notes.md", size = 1, modified = 1 })
+	local page = open({ files = files })
+	page:press("down")
+	page:press("down")
+	page:press("down")
+	page:press("down")
+	page:press("cmd+c")
+	page:press("up")
+	page:press("up")
+	page:press("up")
+	page:press("up")
+	page:press("enter")
+	says(page, "report.txt")
+	page:press("cmd+v")
+	says(page, "A name is taken")
+	page:get_by_role("button", { name = "Replace" }):click()
+	page:wait_for(function()
+		return #page:calls("transfer") == 2
+	end)
+	expect(asked_of(page, "transfer").replace):to_be(true)
+end)
+
+test(
+	"what is dragged out to a terminal is the names marked on one line, quoted, and a name that cannot be in one is not carried",
+	function()
+		local files = tree()
+		table.insert(files["/home/me"], { name = "it's here.txt", size = 1, modified = 1 })
+		table.insert(files["/home/me"], { name = "two\nlines.txt", size = 1, modified = 1 })
+		local page = open({ files = files })
+		mark(page, "archive.pdf", "it's here.txt")
+		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+		local carried = page:carries()
+		assert(#carried == 1, "one thing is handed to the system")
+		expect(carried[1].text):to_be("'/home/me/archive.pdf' '/home/me/it'\\''s here.txt'")
+		page:finish_carry(true)
+		-- A name with a line break has nothing to carry, and says so.
+		page:get_by_role("option", { name = "two\nlines.txt" }):click()
+		assert(page:says("line break"), "the page says why")
+		page:get_by_id("files/row/two\nlines.txt"):drag_out(5000, 400)
+		assert(#page:carries() == 1, "nothing more was handed over")
+	end
+)
+
+test("a new folder and a new name are asked of the person, and the program makes them", function()
+	local page, made = open()
+	page:press("cmd+alt+n")
+	says(page, "New folder")
+	page:press("cmd+a")
+	page:type("Pictures")
+	page:press("enter")
+	says(page, "Pictures")
+	assert(called(page, "mkdir", { dir = "/home/me", name = "Pictures" }), "the program was asked to make it")
+	assert(find_in(made.files["/home/me"], "Pictures") ~= nil, "and made it")
+	page:press("home")
+	page:press("f2")
+	says(page, "Rename")
+	page:press("cmd+a")
+	page:type("Docs")
+	page:press("enter")
+	says(page, "Docs")
+	assert(called(page, "rename", { path = "/home/me/Documents", name = "Docs" }), "the name was changed")
+	assert(page:get_by_role("option", { name = "Documents" }):exists() == false, "and the old one is gone")
+end)
+
+test("a new name that is taken is told by the program and the page says it", function()
+	local page = open()
+	page:press("cmd+alt+n")
+	says(page, "New folder")
+	page:press("cmd+a")
+	page:type("Projects")
+	page:press("enter")
+	says(page, "A name is there already.")
+end)
+
+test("the keys that edit a field are the field's: with the filter in use the commands do nothing", function()
+	local page = open()
+	page:press("cmd+f")
+	page:type("no")
+	page:press("cmd+z")
+	page:press("cmd+v")
+	assert(#page:calls("undo") == 0 and #page:calls("transfer") == 0, "the commands waited")
+	page:press("escape")
+	page:press("cmd+z")
+	page:wait_for(function()
+		return #page:calls("undo") == 1
+	end)
+end)
+
+test(
+	"enter on a file opens it, a file of a server is offered to be saved here, and the editor and the terminal have keys",
+	function()
+		local page = open()
+		page:press("down")
+		page:press("down")
+		page:press("enter")
+		page:wait_for(function()
+			return called(page, "launch", { action = "enter", path = "/home/me/archive.pdf" })
+		end)
+		page:press("cmd+e")
+		page:wait_for(function()
+			return called(page, "launch", { action = "edit", path = "/home/me/archive.pdf" })
+		end)
+		page:press("cmd+j")
+		page:wait_for(function()
+			return called(page, "launch", { action = "terminal", dir = "/home/me" })
+		end)
+	end
+)
+
+test("from a server a file that cannot be shown is saved on this computer, in the place the person chooses", function()
+	local page = open({ remote = true })
+	page:press("down")
+	page:press("down")
+	page:press("enter")
+	says(page, "Save archive.pdf on this computer?")
+	page:get_by_role("button", { name = "Save" }):click()
+	assert(page:panel() ~= nil and page:panel().kind == "save", "the Save panel is asked for")
+	page:choose_place("somewhere")
+	page:wait_for(function()
+		return #page:calls("send") == 1
+	end)
+	expect(asked_of(page, "send").path):to_be("/home/me/archive.pdf")
+end)
+
+test("a kit that has no range, no drag and no multiple tree takes one name at a time and does not fall", function()
+	local made = program()
+	local start = made.calls.start
+	made.calls.start = function()
+		local told = start()
+		told.without = { "ui.list.range", "ui.list.drag", "ui.tree.multi" }
+		return told
+	end
+	local page = test.open({ calls = made.calls, size = { 1100, 700 } })
+	expect(page):to_say("notes.md")
+	page:hold("cmd")
+	page:get_by_role("option", { name = "notes.md" }):click()
+	page:hold("")
+	assert(page:says("marked") == false, "nothing is marked")
+	switch(page, "Tree view")
+	expect(page:get_by_role("tree")):to_exist()
+	switch(page, "Icons view")
+	expect(page:get_by_role("cell", { name = "notes.md" })):to_exist()
+end)
+
+test("what the mouse does to a name is in the menu of a right press, each with its key, and each key once", function()
+	local page = open()
+	page:get_by_role("option", { name = "notes.md" }):right_click()
+	local menu = page:menu()
+	local seen, titles = {}, {}
+	for _, entry in ipairs(menu.entries) do
+		if entry.title ~= nil then
+			titles[#titles + 1] = entry.title
+			if entry.keys ~= nil then
+				seen[entry.keys] = (seen[entry.keys] or 0) + 1
+			end
+		end
+	end
+	for _, wanted in ipairs({
+		"Open",
+		"Rename",
+		"Copy",
+		"Cut",
+		"Paste",
+		"Move to the trash",
+		"New folder",
+		"Terminal here",
+	}) do
+		local found = false
+		for _, title in ipairs(titles) do
+			found = found or title == wanted
+		end
+		assert(found, wanted .. " is in the menu: " .. table.concat(titles, ", "))
+	end
+	for keys, count in pairs(seen) do
+		assert(count == 1, keys .. " is written " .. count .. " times in the menu")
+	end
+end)
+
+test("a name is dragged onto a folder in the tree, with its path, and in the icons", function()
+	local page = open()
+	switch(page, "Tree view")
+	page:get_by_role("treeitem", { name = "archive.pdf" }):drag_to(page:get_by_role("treeitem", { name = "Documents" }))
+	page:wait_for(function()
+		return #page:calls("transfer") == 1
+	end)
+	expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/archive.pdf" })
+	expect(asked_of(page, "transfer").to):to_be("/home/me/Documents")
+	switch(page, "Icons view")
+	page:get_by_role("cell", { name = "notes.md" }):drag_to(page:get_by_role("cell", { name = "Projects" }))
+	page:wait_for(function()
+		return #page:calls("transfer") == 2
+	end)
+	expect(asked_of(page, "transfer").paths):to_equal({ "/home/me/notes.md" })
+	expect(asked_of(page, "transfer").to):to_be("/home/me/Projects")
+end)
+
+test("files given by the terminal come with handles, and the program is given the handles", function()
+	local page = open()
+	page:get_by_id("files/row/Documents"):give_files({ { name = "x.txt", data = "hello" } })
+	page:wait_for(function()
+		return #page:calls("receive") == 1
+	end)
+	local given = asked_of(page, "receive").files[1]
+	expect(given.name):to_be("x.txt")
+	assert(type(given.handle) == "string" and given.handle ~= "", "the program reads the file by its handle")
+	expect(asked_of(page, "receive").to):to_be("/home/me/Documents")
+end)
+
+test("the pictures of tiles that are scrolled to are asked of when they come into view", function()
+	local files = tree()
+	for number = 1, 120 do
+		table.insert(files["/home/me"], { name = string.format("img%03d.png", number), size = 10, modified = 1 })
+	end
+	local page = open({ files = files, view = "icons", size = { 480, 400 } })
+	page:wait_for(function()
+		return #page:calls("thumbs") > 0
+	end)
+	local before = #page:calls("thumbs")
+	page:get_by_id("tiles"):scroll_to(1500)
+	page:wait_for(function()
+		return #page:calls("thumbs") > before
+	end)
+	local later = false
+	for _, made in ipairs(page:calls("thumbs")) do
+		for _, where in ipairs(made.params.paths) do
+			later = later
+				or where == "/home/me/img050.png"
+				or where == "/home/me/img045.png"
+				or where == "/home/me/img048.png"
+		end
+	end
+	assert(later, "the tiles that were scrolled to are asked of")
+end)
+
+test(
+	"with the real program, a name put in the trash is in the trash of a home of its own, and the undo puts it back",
+	function()
+		local pencere = require("pencere")
+		local fs, path = pencere.fs, pencere.path
+		-- The program has a home of its own: the trash is its `.Trash`, not the person's.
+		local root = fs.realpath(test.temp_dir())
+		local home = fs.realpath(test.temp_dir())
+		fs.write(path.join(root, "a.txt"), "alpha")
+		fs.write(path.join(root, "b.txt"), "bravo")
+		local page = test.open({ args = { root }, env = { HOME = home }, size = { 1100, 700 } })
+		expect(page):to_say("a.txt")
+		page:get_by_role("option", { name = "a.txt" }):click()
+		page:press("cmd+backspace")
+		page:wait_for(function()
+			return not fs.exists(path.join(root, "a.txt"))
+		end)
+		expect(fs.exists(path.join(root, "b.txt"))):to_be(true)
+		assert(#fs.list(home) > 0, "what was put in the trash is in the home that was given")
+		page:press("cmd+z")
+		page:wait_for(function()
+			return fs.exists(path.join(root, "a.txt"))
+		end)
+		expect(fs.read(path.join(root, "a.txt"))):to_be("alpha")
+	end
+)

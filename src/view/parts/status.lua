@@ -5,6 +5,7 @@
 local kit = require("../lib/kit")
 local commands = require("./commands")
 local format = require("../lib/format")
+local files = require("./files")
 
 local b, S, SIZE = kit.b, kit.S, kit.SIZE
 
@@ -17,6 +18,9 @@ end
 -- The keys a person starts with, from the table, each once: a key that has a button is on its tip.
 local function hints(narrow)
 	local row = b.div():row():items_center():gap(14):no_shrink()
+	if S.busy ~= nil then
+		return row:child(chip(commands.label("cancel") .. "  " .. commands.get("cancel").hint))
+	end
 	for _, id in { "enter", "palette", "help" } do
 		local command = commands.get(id)
 		if command ~= nil and (not narrow or id == "palette") then
@@ -39,6 +43,18 @@ function status.view(width)
 			words = string.format("%d of %s", here.total, format.items(here.visible))
 		end
 		row:child(chip(words))
+		if next(S.list.marks) ~= nil or next(S.tree.marks) ~= nil then
+			row:child(chip(string.format("%d marked", #files.marked()), "info"))
+		end
+		if S.busy ~= nil then
+			local busy = S.busy
+			local at = math.min(math.floor(busy.done or 0) + 1, busy.total or 1)
+			row:child(chip(string.format("%s %d of %d", busy.words, at, busy.total or 1), "info"))
+		end
+		local why = files.uncarriable()
+		if why ~= nil then
+			row:child(chip(why, "warning"))
+		end
 		if here.git ~= nil and not narrow then
 			local git = here.git
 			local line = git.branch

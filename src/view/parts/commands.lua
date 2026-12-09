@@ -5,14 +5,31 @@
 -- keyboard. `when` says whether the command can be done now.
 
 local kit = require("../lib/kit")
+local files = require("./files")
 local nav = require("./nav")
 
-local S = kit.S
+local S, act = kit.S, kit.act
 
 local commands = {}
 
 local function folder()
 	return S.here ~= nil and S.boot ~= nil and S.overlay == nil
+end
+
+-- Whether a field has the keyboard: the keys that edit a field's text are the field's, and the commands that use the
+-- same keys wait.
+local function typing()
+	return act.typing ~= nil and act.typing()
+end
+
+-- The folder is shown and no field has the keyboard.
+local function acting()
+	return folder() and not typing()
+end
+
+-- There is a name to act on: the names marked, or the one the cursor is on.
+local function has_targets()
+	return acting() and #files.targets() > 0
 end
 
 local function has_view(name)
@@ -114,6 +131,52 @@ local TABLE = {
 			return folder() and commands.pdf_page(-1)
 		end,
 	},
+	{ id = "copy", title = "Copy", group = "Edit", keys = { "cmd+c" }, when = has_targets },
+	{ id = "cut", title = "Cut", group = "Edit", keys = { "cmd+x" }, when = has_targets },
+	{
+		id = "paste",
+		title = "Paste",
+		group = "Edit",
+		keys = { "cmd+v" },
+		when = function()
+			return acting() and S.clip ~= nil
+		end,
+	},
+	{ id = "trash", title = "Move to the trash", group = "Edit", keys = { "cmd+backspace" }, when = has_targets },
+	{ id = "undo", title = "Undo", group = "Edit", keys = { "cmd+z" }, when = acting },
+	{ id = "redo", title = "Redo", group = "Edit", keys = { "cmd+shift+z" }, when = acting },
+	{
+		id = "rename",
+		title = "Rename",
+		group = "Edit",
+		keys = { "f2" },
+		when = function()
+			return acting() and nav.cursor_entry() ~= nil
+		end,
+	},
+	{ id = "new_folder", title = "New folder", group = "Edit", keys = { "cmd+alt+n" }, when = acting },
+	{
+		id = "cancel",
+		title = "Cancel the work",
+		hint = "Cancel",
+		group = "Edit",
+		keys = { "escape" },
+		global = true,
+		when = function()
+			return S.busy ~= nil
+		end,
+	},
+	{
+		id = "edit",
+		title = "Edit in textpen",
+		group = "Open",
+		keys = { "cmd+e" },
+		when = function()
+			local entry = acting() and nav.cursor_entry() or nil
+			return entry ~= nil and not entry.dir
+		end,
+	},
+	{ id = "terminal", title = "Terminal here", group = "Open", keys = { "cmd+j" }, when = acting },
 	{ id = "palette", title = "Commands", hint = "Commands", group = "Help", keys = { "f1" }, global = true },
 	{
 		id = "help",
