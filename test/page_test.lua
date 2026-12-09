@@ -5,6 +5,8 @@
 
 local test = require("pencere.test")
 local expect = test.expect
+local pencere = require("pencere")
+local fs, path = pencere.fs, pencere.path
 
 -- The tree: folders by path, each with its names. A name has `dir`, `size`, `modified`, and what git or the folder
 -- says of it.
@@ -1384,22 +1386,46 @@ test("the files an application is sent are the ones the drag ended with, whateve
 	expect(page:calls("deliver")[1].params.path):to_be("/home/me/main.rs")
 end)
 
-test(
-	"a file is not sent where it is not the one the application was given, which the marks that changed in the drag did",
-	function()
-		local page = open()
-		mark(page, "archive.pdf", "main.rs")
-		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
-		-- The marks changed before the drag was over: the second of the drag the application has is main.rs, and the page
-		-- has notes.md for it. Another file is not sent in its place.
-		mark(page, "main.rs", "notes.md")
-		page:finish_carry(true)
-		local into = test.temp_dir()
-		page:deliver(2, into)
-		says(page, "That file could not be sent")
-		expect(#page:calls("deliver")):to_be(0)
+test("a number the drag has no file for when it ended is not sent, and the one it has is", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	-- main.rs was unmarked before the drag was over: the application has two files and the drag ended with one.
+	mark(page, "main.rs")
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	page:deliver(2, into)
+	says(page, "That file could not be sent")
+	expect(#page:calls("deliver")):to_be(0)
+	page:deliver(1, into)
+	page:wait_for(function()
+		return #page:calls("deliver") == 1
+	end)
+	expect(page:calls("deliver")[1].params.path):to_be("/home/me/archive.pdf")
+end)
+
+test("a file is the drag's by its number, whatever name the application puts it under", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	-- The folder has a file of each name already: the files land as `archive 2.pdf` and `main 2.rs`.
+	for _, name in ipairs({ "archive.pdf", "main.rs" }) do
+		fs.write(path.join(into, name), "there")
 	end
-)
+	local second = page:deliver(2, into)
+	local first = page:deliver(1, into)
+	expect(first.name):to_be("archive 2.pdf")
+	expect(second.name):to_be("main 2.rs")
+	page:wait_for(function()
+		return #page:calls("deliver") == 2
+	end)
+	local asked = page:calls("deliver")
+	expect(asked[1].params):to_equal({ handle = second.handle, path = "/home/me/main.rs" })
+	expect(asked[2].params):to_equal({ handle = first.handle, path = "/home/me/archive.pdf" })
+	assert(not page:says("could not be sent"), "nothing is said of what went well")
+end)
 
 test("a name that begins with a dot is given to the application without it, and is sent all the same", function()
 	local files = tree()

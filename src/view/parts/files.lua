@@ -555,49 +555,13 @@ end
 -- with no place, of one the person gave up, and what the program says of that one after is not an error to show.
 local delivered = {}
 
--- What the host drops from the two ends of the name of a file (the dots and the spaces at the start, the spaces at the
--- end: `.zshrc` is `zshrc`): the spaces are those of Unicode, which a Lua `%s` is not.
-local SPACES = {
-	"[%s]",
-	"\194[\133\160]",
-	"\225\154\128",
-	"\226\128[\128-\138\168\169\175]",
-	"\226\129\159",
-	"\227\128\128",
-}
-
-local function strip(name, at_start)
-	local patterns = {}
-	for _, pattern in SPACES do
-		patterns[#patterns + 1] = at_start and "^" .. pattern or pattern .. "$"
-	end
-	if at_start then
-		patterns[#patterns + 1] = "^%."
-	end
-	local going = true
-	while going do
-		going = false
-		for _, pattern in patterns do
-			local rest, count = string.gsub(name, pattern, "", 1)
-			if count > 0 then
-				name, going = rest, true
-			end
-		end
-	end
-	return name
-end
-
--- A name as the host and the page may have cut it differently.
-local function plain(name)
-	return strip(strip(string.match(name, "[^\\]*$"), true), false)
-end
-
--- The path the file an application asks for was said to be: the files of the drag are in the order they were said,
--- by the name of the row that was dragged (its path, or its name in the open folder), and a file is only sent where it has
--- the name the application was given.
+-- The path of the file an application asks for: it is the `index`th of the files the drag ended with, in the order
+-- they were said, of the row that was dragged (its path, or its name in the open folder). Which file it is is the
+-- carry's and the number's, never the name it lands under: the application may put it under another (`name 2.txt`
+-- where the name is taken), and two files of a drag may have the same name. A number the drag has no file for is none.
 local function delivery_path(event)
 	local part = u:part_of(event.carry)
-	if part == nil or part.key == nil or S.here == nil or event.name == nil then
+	if part == nil or part.key == nil or S.here == nil then
 		return nil
 	end
 	local where = string.sub(part.key, 1, 1) == "/" and part.key or path_of(part.key)
@@ -607,15 +571,7 @@ local function delivery_path(event)
 		local _, single = files_of({ where })
 		paths = single
 	end
-	local path = paths[event.index]
-	if path == nil then
-		return nil
-	end
-	local name = string.match(path, "[^/]+$")
-	if name == nil or plain(name) ~= plain(event.name) then
-		return nil
-	end
-	return path
+	return paths[event.index]
 end
 
 -- An application the drag was let go on asks for one of its files: the page is told where to write it (a place the
