@@ -102,6 +102,9 @@ function tree.action(action)
 		return nil
 	end
 	if action.kind == "select" then
+		if action.how == "pointer" or action.how == "key" then
+			files.drop_marks(action)
+		end
 		act.cursor_moved()
 	elseif action.kind == "expand" then
 		if action.open then

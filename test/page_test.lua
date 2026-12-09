@@ -1002,6 +1002,23 @@ test("two names marked are dragged onto a folder and both are moved; alt copies;
 	expect(asked_of(page, "transfer").copy):to_be(true)
 end)
 
+test("a plain click after marking chooses one name, and what was marked is marked no more", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	expect(page):to_say("2 marked")
+	-- A press on a name that is marked keeps them (it may start a drag of both); one on another name chooses it alone.
+	page:get_by_role("option", { name = "main.rs" }):click()
+	expect(page):to_say("2 marked")
+	page:get_by_role("option", { name = "notes.md" }):click()
+	gone(page, "2 marked")
+	-- What the keys act on is the name chosen, not the two marked before.
+	page:press("cmd+backspace")
+	page:wait_for(function()
+		return called(page, "trash", {})
+	end)
+	expect(asked_of(page, "trash").paths):to_equal({ "/home/me/notes.md" })
+end)
+
 test(
 	"the four views mark names the same way, and what is marked goes with the person from one view to another",
 	function()

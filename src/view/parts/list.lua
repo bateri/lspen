@@ -181,6 +181,9 @@ function list.action(action)
 		return nil
 	end
 	if action.kind == "select" then
+		if action.how == "pointer" or action.how == "key" then
+			files.drop_marks(action)
+		end
 		act.cursor_moved()
 		return true
 	elseif action.kind == "open" then
