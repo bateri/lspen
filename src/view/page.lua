@@ -447,6 +447,8 @@ local function handle(event)
 		reply = b.merge(reply, files.dropped(event))
 	elseif kind == "saving" then
 		reply = b.merge(reply, files.saving(event))
+	elseif kind == "delivering" then
+		reply = b.merge(reply, files.delivering(event))
 	end
 	local over = nil
 	if POINTER[kind] then

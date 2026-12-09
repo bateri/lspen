@@ -584,6 +584,28 @@ test(
 	end
 )
 
+test(
+	"a file dragged out of the view is written to the place an application asked for, if it is a plain file",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		local told = run(app, "deliver", { handle = "h2", path = path.join(root, "a.txt") })
+		expect(told.size):to_be(1)
+		expect(launched[#launched].send):to_be("h2")
+		expect(launched[#launched].from):to_be(path.join(root, "a.txt"))
+		local sent = #launched
+		-- A folder is no file to write, and a file that is gone is gone: nothing reaches the place.
+		local ok, folder = pcall(run, app, "deliver", { handle = "h3", path = path.join(root, "docs") })
+		expect(ok):to_be(false)
+		expect(folder.code):to_be("invalid")
+		local ok2, gone = pcall(run, app, "deliver", { handle = "h4", path = path.join(root, "nothing") })
+		expect(ok2):to_be(false)
+		expect(gone.code):to_be("not-found")
+		expect(#launched):to_be(sent)
+	end
+)
+
 test("a transfer the person gave up keeps what was done, says it stopped, and undo takes that back", function()
 	local root = tree()
 	local app = started(root)
@@ -624,6 +646,7 @@ test("the parameters the page sends are the ones the program checks, and what is
 		rename = { path = "/a/b", name = "c" },
 		launch = { action = "enter", path = "/a/b" },
 		send = { handle = "h", path = "/a/b" },
+		deliver = { handle = "h", path = "/a/b" },
 	}
 	for name, params in pairs(good) do
 		expect(pcall(schema.check, calls[name].params, params)):to_be(true)

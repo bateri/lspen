@@ -424,6 +424,22 @@ function calls.new(options: { config: string?, start: string? }?)
 		end,
 	}
 
+	-- Writes a file the person dragged out of the view to the place an application asked for (Finder, Mail): the plain
+	-- file at `path` goes to the place `handle` names, which the terminal made for the view and no other.
+	served.deliver = {
+		params = schema.object({ handle = schema.string(), path = schema.string() }),
+		run = function(p: any)
+			local where = resolve(p.path)
+			local stat = fs.stat(where)
+			if stat == nil then
+				error(failure("not-found", "It is not there any more."))
+			elseif stat.kind ~= "file" then
+				error(failure("invalid", "That is not a plain file."))
+			end
+			return { size = ops.send(p.handle, where) }
+		end,
+	}
+
 	return {
 		calls = served,
 		topics = { changes = { params = schema.object({ dir = schema.string() }), run = watch.run } },

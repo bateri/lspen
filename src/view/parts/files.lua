@@ -104,19 +104,67 @@ end
 
 local WHY = "This name has a line break or a control character, so a terminal cannot be given it"
 
+-- The most files a drag says it is, and the longest name of one: what the kit takes of a carry.
+local MOST_FILES, LONGEST_NAME = 64, 255
+
+-- The files among `paths` that a drag may say it is for the applications that take files: the plain ones, by name and
+-- size (a folder is no file to write, a link has the size of the link, not of the file it leads to, and a name that
+-- cannot be in a line is none the kit takes), and where each of them is, in the same order.
+local function files_of(paths)
+	local said, where = {}, {}
+	for _, path in paths do
+		local entry = nav.entry_of_path(path)
+		if
+			entry ~= nil
+			and not entry.dir
+			and not entry.link
+			and #said < MOST_FILES
+			and #entry.name <= LONGEST_NAME
+			and carriable(entry.name)
+		then
+			said[#said + 1] = { name = entry.name, size = math.floor(entry.size) }
+			where[#where + 1] = path
+		end
+	end
+	return said, where
+end
+
+-- Where the files are that the drag of a name says, by the path of the name: an application asks for them after the
+-- drop, by their number, and the page is told which drag it is by the name's element. Kept apart from a name's entry,
+-- which the folder being read again makes a new one of.
+local dragged, dragged_count = {}, 0
+
 -- What a drag of the name at `where` carries out of the view: the names marked, where it is one of them, else itself.
+-- A terminal is given the line of all of them; an application that takes files is given the plain files among them, which
+-- it is never given as words.
 local group = nil
 function files.carry_of(where, marked_here)
-	local line = nil
+	local line, said, paths = nil, nil, nil
 	if marked_here then
 		if group == nil then
-			group = { line = files.line_of(files.marked()) }
+			local marked = files.marked()
+			local files_said, files_at = files_of(marked)
+			group = { line = files.line_of(marked), said = files_said, paths = files_at }
 		end
-		line = group.line
+		line, said, paths = group.line, group.said, group.paths
 	else
 		line = files.line_of({ where })
+		said, paths = files_of({ where })
 	end
-	return line ~= nil and { text = line } or nil
+	if line == nil then
+		return nil
+	end
+	if #said == 0 then
+		return { text = line }
+	end
+	if dragged_count > 4000 then
+		dragged, dragged_count = {}, 0
+	end
+	if dragged[where] == nil then
+		dragged_count += 1
+	end
+	dragged[where] = paths
+	return { text = line, files = said }
 end
 
 -- What a name of the folder that is open carries out of the view, and the tip it has where it cannot.
@@ -487,6 +535,68 @@ function files.saving(event)
 			kit.toast(kit.said(err), "bad")
 		else
 			kit.toast("Saved on this computer", "ok")
+		end
+		return true
+	end)
+	return true
+end
+
+-- What became of each file an application asked for, by the element and the number of the file: the page is told again,
+-- with no place, of one the person gave up, and what the program says of that one after is not an error to show.
+local delivered = {}
+
+-- A name as it is where the host and the page may have cut it differently: what the host gives a file drops the dots and
+-- the spaces at its start and the spaces at its end (`.zshrc` is `zshrc`).
+local function plain(name)
+	local last = string.match(name, "[^\\]*$")
+	return (string.gsub(string.gsub(last, "^[%s%.]+", ""), "%s+$", ""))
+end
+
+-- The path the file an application asks for was said to be: the drag of the element has its files in the order it said
+-- them. What the page says now may be other than what it said when the drag began (a name that was marked is gone, the
+-- folder was read again), so a file is only sent where it has the name the application was given.
+local function delivery_path(event)
+	local part = u:part_of(event.carry)
+	if part == nil or part.key == nil or S.here == nil then
+		return nil
+	end
+	local at = dragged[part.key] or dragged[path_of(part.key)]
+	local path = at ~= nil and at[event.index] or nil
+	if path == nil or event.name == nil then
+		return nil
+	end
+	local name = string.match(path, "[^/]+$")
+	if name == nil or plain(name) ~= plain(event.name) then
+		return nil
+	end
+	return path
+end
+
+-- An application the drag was let go on asks for one of its files: the page is told where to write it (a place the
+-- terminal made), and the program writes the file there, by the path the drag had for it. Nothing is said where it went
+-- well: the file is in the application, as the person asked.
+function files.delivering(event)
+	local slot = tostring(event.carry) .. "#" .. tostring(event.index)
+	if event.handle == nil then
+		local sending = delivered[slot]
+		if sending ~= nil then
+			sending.given_up = true
+		end
+		return true
+	end
+	local path = delivery_path(event)
+	if path == nil then
+		kit.toast("That file could not be sent", "bad")
+		return true
+	end
+	local sending = { given_up = false }
+	delivered[slot] = sending
+	kit.call("deliver", { handle = event.handle, path = path }, function(_, err)
+		if delivered[slot] == sending then
+			delivered[slot] = nil
+		end
+		if err ~= nil and not sending.given_up then
+			kit.toast(kit.said(err), "bad")
 		end
 		return true
 	end)

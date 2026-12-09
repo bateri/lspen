@@ -105,6 +105,7 @@ local function program(options)
 				size = entry.size,
 				modified = entry.modified,
 				hidden = entry.hidden or false,
+				link = entry.link or false,
 				git = entry.git,
 			})
 		end
@@ -179,6 +180,7 @@ local function program(options)
 				size = entry.size,
 				modified = entry.modified,
 				hidden = entry.hidden or false,
+				link = entry.link or false,
 				git = entry.git,
 			})
 		end
@@ -331,6 +333,15 @@ local function program(options)
 		return { how = "split" }
 	end
 	function calls.send(params)
+		return { size = 1 }
+	end
+	-- What an application that takes files is given: the program writes the file by the handle the terminal made;
+	-- `options.refuse` says what it says of the paths it cannot write.
+	function calls.deliver(params)
+		local why = options.refuse ~= nil and options.refuse[params.path] or nil
+		if why ~= nil then
+			error({ code = "io", message = why })
+		end
 		return { size = 1 }
 	end
 	function calls.remember(params)
@@ -1134,6 +1145,80 @@ test(
 		assert(#page:carries() == 1, "nothing more was handed over")
 	end
 )
+
+test(
+	"what is dragged out is also the plain files, by name and size, for the applications that take files, and a folder or a link is not one",
+	function()
+		local files = tree()
+		table.insert(files["/home/me"], { name = "linked.txt", size = 9, modified = 1, link = true })
+		local page = open({ files = files })
+		mark(page, "Documents", "archive.pdf", "linked.txt", "main.rs")
+		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+		local carried = page:carries()[1]
+		-- The terminal is given the line of all that is marked, as it was.
+		expect(carried.text):to_be(
+			"'/home/me/Documents' '/home/me/archive.pdf' '/home/me/linked.txt' '/home/me/main.rs'"
+		)
+		-- Another application is given the plain files, and never the line as words.
+		expect(carried.files):to_equal({
+			{ name = "archive.pdf", size = 700000 },
+			{ name = "main.rs", size = 300 },
+		})
+		page:finish_carry(true)
+		-- A folder alone is words only: it has no file to write.
+		local alone = open({ files = files })
+		alone:get_by_id("files/row/Documents"):drag_out(5000, 400)
+		carried = alone:carries()[1]
+		expect(carried.text):to_be("'/home/me/Documents'")
+		expect(carried.files):to_be_nil()
+	end
+)
+
+test("each file an application asks for is written by the program to the place the terminal made for it", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	-- Asked for in the other order than they were said: each is its own, by its number.
+	local second = page:deliver(2, into)
+	local first = page:deliver(1, into)
+	page:wait_for(function()
+		return #page:calls("deliver") == 2
+	end)
+	local asked = page:calls("deliver")
+	expect(asked[1].params):to_equal({ handle = second.handle, path = "/home/me/main.rs" })
+	expect(asked[2].params):to_equal({ handle = first.handle, path = "/home/me/archive.pdf" })
+	assert(not page:says("could not be sent"), "nothing is said of what went well")
+end)
+
+test("a file that could not be written is told, and one the person gave up is not sent at all", function()
+	local page = open({ refuse = { ["/home/me/main.rs"] = "Main could not be written." } })
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	-- The person gave up the first before it was asked of the program: nothing is sent and nothing is said.
+	page:give_up_delivery(1)
+	page:deliver(2, into)
+	says(page, "Main could not be written.")
+	expect(#page:calls("deliver")):to_be(1)
+	assert(not page:says("could not be sent"), "the file that was given up is not told as a failure")
+end)
+
+test("a file is only sent where it is the one the application was given, whatever the marks became", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	-- The marks changed after the drag was let go (main.rs is not marked now, notes.md is): the second of the drag is
+	-- still main.rs for the application, and the page does not send another file in its place.
+	mark(page, "main.rs", "notes.md")
+	local into = test.temp_dir()
+	page:deliver(2, into)
+	says(page, "That file could not be sent")
+	expect(#page:calls("deliver")):to_be(0)
+end)
 
 test("a new folder and a new name are asked of the person, and the program makes them", function()
 	local page, made = open()
