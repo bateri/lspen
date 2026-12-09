@@ -1002,6 +1002,15 @@ test("two names marked are dragged onto a folder and both are moved; alt copies;
 	expect(asked_of(page, "transfer").copy):to_be(true)
 end)
 
+test("the keyboard marks names one after another with the space bar, as the pointer does with command", function()
+	local page = open()
+	page:get_by_role("option", { name = "archive.pdf" }):click()
+	page:press("space")
+	page:press("down")
+	page:press("space")
+	expect(page):to_say("2 marked")
+end)
+
 test("a plain click after marking chooses one name, and what was marked is marked no more", function()
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")

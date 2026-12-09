@@ -145,15 +145,16 @@ function files.marks_changed()
 	S.version += 1
 end
 
--- A plain click or arrow chooses one name, as Finder's does: what was marked is marked no more, and the anchor of a
--- range stays where the list put it (on the name chosen), so that a shift-click after it marks from there. A press on
--- a name that is marked keeps the marks: it may be the start of a drag of all of them (the list says the choice as the
--- button goes down, before it can tell a click from a drag).
+-- A plain click on a name that is not marked chooses that name alone, as Finder's does: what was marked is marked no
+-- more, and the anchor of a range stays where the list put it (on the name chosen), so that a shift-click after it marks
+-- from there. A press on a name that is marked keeps the marks: it may be the start of a drag of all of them (the list
+-- says the choice as the button goes down, before it can tell a click from a drag). The arrow keys keep them too: the
+-- keyboard marks one name after another with the space bar as it goes.
 function files.drop_marks(action)
-	if next(S.list.marks) == nil and next(S.tree.marks) == nil then
+	if action.how ~= "pointer" or files.is_marked(action.key) then
 		return
 	end
-	if action.how == "pointer" and files.is_marked(action.key) then
+	if next(S.list.marks) == nil and next(S.tree.marks) == nil then
 		return
 	end
 	S.list.marks = {}
