@@ -64,10 +64,13 @@ pencere-src:
 			echo "pencere: $(PENCERE_SRC) is at $${head:-no commit}, not at $$ref (tools/pencere-ref)"; \
 	fi
 
-# pencere builds the `pencere` command in PENCERE_SRC, so that it is what its prelude is.
+# pencere builds the `pencere` command in PENCERE_SRC, so that it is what its prelude is, and its runner of tests
+# (`pencere-test`) beside it: `pencere test` takes the one beside it, and with none it fetches the release of its
+# version, whose kit is not the pinned commit's where that commit is not a release (a page tested against the kit it
+# does not run on).
 pencere: pencere-src
 	@command -v cargo >/dev/null || { echo "pencere: cargo is not installed: pencere is built from its source (https://rustup.rs)"; exit 1; }
-	cd "$(PENCERE_SRC)" && cargo build --release -p pencere-cli
+	cd "$(PENCERE_SRC)" && cargo build --release -p pencere-cli -p pencere-test
 
 # fake-host builds the stand-in terminal in PENCERE_SRC.
 fake-host: pencere-src
