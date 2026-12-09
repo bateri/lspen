@@ -192,7 +192,7 @@ local function body(told)
 		local options = table.clone(P.language ~= nil and P.language.config or {})
 		options.read_only = true
 		local box = b.div():col():grow(1):min_h(0)
-		box:child(b.editor(P.editor, options):grow(1):min_h(0):bg("raised1"):label(told.name))
+		box:child(b.editor(P.editor, options):grow(1):min_h(0):label(told.name))
 		if told.truncated then
 			box:child(
 				b.div()
@@ -258,7 +258,9 @@ end
 
 -- The preview, `width` points wide.
 function preview.view(width)
-	local box = b.div():id("preview-pane"):col():w(width):no_shrink():min_h(0):h_full():border(1, "border"):rounded(8)
+	-- One plain surface, as the side is: the page's rule stands between it and the view, the head's rule under the
+	-- name, and the file on the same ground (no box of its own, and no box in a box).
+	local box = b.div():id("preview-pane"):col():w(width):no_shrink():min_h(0):h_full()
 	if P.failure ~= nil then
 		return box:child(words("No preview", P.failure))
 	elseif P.told == nil then
