@@ -674,6 +674,27 @@ test(
 	end
 )
 
+test("the same number of bytes asked after many times is told once: a tree with nothing to send is no flood", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local docs = path.join(root, "docs")
+	fs.write(path.join(docs, "x.txt"), string.rep("x", 100))
+	launched.folder = { bytes = 100, files = 1, folders = 0, links = 0, left_out = {} }
+	-- The terminal's program asks before each entry, and the bytes out so far are the same at each.
+	launched.folder_progress = { 0, 0, 0, 100, 100, 100, 100 }
+	local told = {}
+	local watched = call()
+	watched.progress = function(_, done, total)
+		told[#told + 1] = { done = done, total = total }
+	end
+	app.calls.deliver.run({ handle = "h8", path = docs, folder = true }, watched)
+	launched.folder, launched.folder_progress = nil, nil
+	-- Once for the first, and once where the bytes are all there are: not once for each time it was asked.
+	expect(#told):to_be(2)
+	expect(told[#told]):to_equal({ done = 100, total = 100 })
+end)
+
 test("a folder that takes too long to count is sent all the same, and its bytes are not told", function()
 	local root = tree()
 	local app = started(root)

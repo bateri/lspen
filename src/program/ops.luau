@@ -67,14 +67,19 @@ local LEFT_OUT_TOLD = 200
 -- What tells the page how far a delivery is from the bytes sent (`total` of them in all, where it is known), and says
 -- `false` once the page gave the call up, which gives a folder up.
 local function reporter(call: any, total: number?): (number) -> boolean
-	local told = nil
+	local told, last = nil, nil
 	return function(sent: number): boolean
 		if call.cancelled then
 			return false
 		end
+		-- The terminal's program asks before each entry of a folder, with the bytes out so far: the same number again
+		-- is nothing new, and a tree of many small entries is not a message for each.
+		if sent == last then
+			return true
+		end
 		local now = pencere.time.monotonic()
 		if told == nil or now - told >= REPORT_EVERY or sent == total then
-			told = now
+			told, last = now, sent
 			call:progress(sent, total)
 		end
 		return true
