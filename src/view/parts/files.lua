@@ -537,11 +537,12 @@ function files.saving(event)
 	return true
 end
 
--- What the person dragged out when the drag ended, as the page had it then, by the element that was dragged: what the
+-- What the person dragged out, as the page had it when the drag began, by the element that was dragged: what the
 -- application was told it was given (`said`, the entries by name, size and whether it is a folder) and where each is
--- (`paths`). An application asks for the files after the drag is over and the page may be made again by then (a name
--- that was marked is gone, the folder was read again, the person went into another folder), so it is what they were at
--- the end of the drag, and a path is never worked out again from the folder that is open.
+-- (`paths`). An application asks for the files when it is let go on, which may be before the drag is over and may be long
+-- after it, and the page may be made again by then (a name that was marked is gone, the folder was read again, the
+-- person went into another folder), so a path is never worked out again from the folder that is open: it is the one the
+-- page had where the kit took the drag, and the kit's own list of that drag (`entry`) is what it is checked against.
 local frozen = {}
 
 -- What is being written for each file an application asked for, by the element and the number of the file: the page is told
@@ -568,13 +569,41 @@ local function drag_state(where)
 	return { said = said, paths = paths, run = nil, stopped = false }
 end
 
+-- The drag that the last press may have begun: what the element pressed carries, as the page has it once the press is dealt
+-- with (a press on a name that is not marked unmarks the rest, one on a marked name keeps them), which is what the kit takes
+-- when the pointer has moved far enough. The page is told nothing of a drag the system carries, from its beginning to
+-- `carried`, so the press is the nearest it has to the kit's moment: a release ends a press that was no drag, and a drag
+-- that was begun has none.
+local pressed = nil
+
+function files.pressed(id)
+	local where = id ~= nil and carrier_path(id) or nil
+	pressed = where ~= nil and { id = tostring(id), state = drag_state(where) } or nil
+end
+
+function files.released()
+	pressed = nil
+end
+
 -- The system's drag of what the page said it carries is over. What it carried is kept whether the system says something took
 -- it or not: an application that was let go on asks for its files after, and the answer is what the drag carried, not the
 -- page as it is by then (a drag that nothing took is never asked for, and what is kept of it is replaced by the next drag
--- of the same name).
+-- of the same name). It is what the press began; where an application asked before the drag was over, it is the state that
+-- ask used, with the strip it has made, and it is kept as it is.
 function files.carried(event)
-	local where = carrier_path(event.id)
-	frozen[tostring(event.id)] = where ~= nil and drag_state(where) or nil
+	local key = tostring(event.id)
+	local state = frozen[key]
+	if pressed ~= nil and pressed.id == key then
+		state = pressed.state
+	elseif state == nil or not state.beforehand then
+		local where = carrier_path(event.id)
+		state = where ~= nil and drag_state(where) or nil
+	end
+	if state ~= nil then
+		state.beforehand = nil
+	end
+	pressed = nil
+	frozen[key] = state
 	return true
 end
 
@@ -716,6 +745,12 @@ end
 function files.delivering(event)
 	local key = tostring(event.carry)
 	local slot = key .. "#" .. tostring(event.index)
+	-- An application may ask before the system says the drag is over: it is the drag that the last press began, and not
+	-- what an earlier drag of the same name left.
+	if pressed ~= nil and pressed.id == key then
+		pressed.state.beforehand = true
+		frozen[key] = pressed.state
+	end
 	local state = frozen[key]
 	if state == nil then
 		state = { said = {}, paths = {}, stopped = false }

@@ -464,6 +464,7 @@ local function handle(event)
 	if kind == "press" then
 		if (event.button or "left") == "left" then
 			S.armed = over
+			files.pressed(over)
 		end
 		if not taken then
 			reply = b.merge(reply, preview.handle(event))
@@ -471,6 +472,7 @@ local function handle(event)
 	elseif kind == "release" then
 		local armed = S.armed
 		S.armed = nil
+		files.released()
 		local fn = armed ~= nil and armed == over and kit.pressed(armed) or nil
 		if fn ~= nil and (event.button or "left") == "left" then
 			reply = b.merge(reply, fn())

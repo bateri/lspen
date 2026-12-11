@@ -1392,7 +1392,7 @@ test("a file that could not be written is told, and one the person gave up is no
 	assert(not page:says("archive.pdf could not"), "the file that was given up is not told as a failure")
 end)
 
-test("the files an application is sent are the ones the drag ended with, whatever the marks became after", function()
+test("the files an application is sent are the ones the drag carried, whatever the marks became after", function()
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")
 	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
@@ -1408,20 +1408,41 @@ test("the files an application is sent are the ones the drag ended with, whateve
 	expect(page:calls("deliver")[1].params.path):to_be("/home/me/main.rs")
 end)
 
-test("a number the drag has no file for when it ended is not sent, and the one it has is", function()
+test("a drag is the files it began with, whatever the marks became while it went", function()
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")
 	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
 	-- main.rs was unmarked before the drag was over (by the keyboard: a press of the pointer ends the drag): the application
-	-- has two files and the drag ended with one.
+	-- was told two files when it began, and they are the two it is given.
 	page:press("down")
 	page:press("space")
 	page:finish_carry(true)
 	local into = test.temp_dir()
 	page:deliver(2, into)
+	page:deliver(1, into)
+	page:wait_for(function()
+		return #page:calls("deliver") == 2
+	end)
+	assert(not page:says("could not be sent"), "nothing failed")
+	expect(page:calls("deliver")[1].params.path):to_be("/home/me/main.rs")
+	expect(page:calls("deliver")[2].params.path):to_be("/home/me/archive.pdf")
+end)
+
+test("a number that an earlier drag of the name had and the drag that came after has not is not sent", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	-- Another name is chosen, which unmarks the two, and archive.pdf is dragged alone: the page has one file for the
+	-- name, and the first drag had two.
+	page:get_by_role("option", { name = "notes.md" }):click()
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	page:deliver(2, into, 1)
 	says(page, "The application asked for a file the drag did not have.")
 	expect(#page:calls("deliver")):to_be(0)
-	page:deliver(1, into)
+	page:deliver(1, into, 1)
 	page:wait_for(function()
 		return #page:calls("deliver") == 1
 	end)
@@ -1454,14 +1475,15 @@ end)
 test("a number the kit says is one file and the page has another for is not sent, and the person is told", function()
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")
-	page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
-	-- archive.pdf was unmarked before the drag was over (by the keyboard: a press of the pointer ends the drag): the
-	-- application was told its first file is archive.pdf, and the first the page has now is main.rs.
-	page:press("up")
-	page:press("space")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
 	page:finish_carry(true)
-	page:deliver(1, test.temp_dir())
-	says(page, "archive.pdf could not be sent")
+	-- main.rs is unmarked and notes.md is marked, and archive.pdf is dragged again: the second file of that drag is
+	-- notes.md, and the second of the drag before it was main.rs (the application is still asking for that one).
+	mark(page, "main.rs", "notes.md")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(2, test.temp_dir(), 1)
+	says(page, "main.rs could not be sent")
 	says(page, "It is not what was dragged any more.")
 	expect(#page:calls("deliver")):to_be(0)
 end)
@@ -1528,6 +1550,175 @@ test("a folder is written by the program as a folder, with the files among what 
 	expect(asked[1].params):to_equal({ handle = folder.handle, path = "/home/me/Documents", folder = true })
 	expect(asked[2].params):to_equal({ handle = file.handle, path = "/home/me/archive.pdf" })
 end)
+
+-- A folder with two folders in it and a file, open in `view`: what the person drags out of the view the folder is shown in.
+local function source(view)
+	local files = tree()
+	files["/home/me/kaynak"] = {
+		{ name = "buyuk", dir = true, size = 0, modified = 1 },
+		{ name = "proje", dir = true, size = 0, modified = 2 },
+		{ name = "readme.txt", size = 42, modified = 3 },
+	}
+	table.insert(files["/home/me"], { name = "kaynak", dir = true, size = 0, modified = 5 })
+	local page = open({ files = files, start = "/home/me/kaynak", view = view })
+	expect(page):to_say("readme.txt")
+	return page
+end
+
+-- The element of the name `name` of the folder `/home/me/kaynak` in the view.
+local function row_of(view, name)
+	if view == "tree" then
+		return "tree/list/row//home/me/kaynak/" .. name
+	elseif view == "icons" then
+		return "tiles/tile/" .. name
+	end
+	return "files/row/" .. name
+end
+
+-- Drags `name` out of `view` and lets an application take it before the system says the drag is over (`early`) or
+-- after: what the program was asked to write, and what the page told of the delivery.
+local function dragged_out(view, name, early)
+	local page = source(view)
+	page:get_by_id(row_of(view, name)):drag_out(5000, 400)
+	local into = test.temp_dir()
+	local placed = nil
+	if early then
+		placed = page:deliver(1, into)
+		page:finish_carry(true)
+	else
+		page:finish_carry(true)
+		placed = page:deliver(1, into)
+	end
+	page:wait_for(function()
+		return #page:calls("deliver") == 1 or page:says("could not be sent")
+	end)
+	return page, placed
+end
+
+for _, view in ipairs({ "list", "columns", "tree", "icons" }) do
+	for _, early in ipairs({ false, true }) do
+		for _, name in ipairs({ "proje", "readme.txt" }) do
+			test(
+				"a "
+					.. (name == "proje" and "folder" or "file")
+					.. " dragged out of the "
+					.. view
+					.. " view is written when the application asks "
+					.. (early and "before" or "after")
+					.. " the drag is over",
+				function()
+					local page, placed = dragged_out(view, name, early)
+					assert(not page:says("could not be sent"), "nothing failed")
+					expect(#page:calls("deliver")):to_be(1)
+					expect(page:calls("deliver")[1].params):to_equal({
+						handle = placed.handle,
+						path = "/home/me/kaynak/" .. name,
+						folder = name == "proje" or nil,
+					})
+				end
+			)
+		end
+	end
+end
+
+for _, view in ipairs({ "list", "columns", "tree", "icons" }) do
+	test(
+		"a name taken hold of at its picture or at the far end of its row is the same drag in the " .. view .. " view",
+		function()
+			for _, at in ipairs({ 0.05, 0.9 }) do
+				local page = source(view)
+				local box = page:get_by_id(row_of(view, "proje")):bounds()
+				page:hold_drag_between(box.x + box.w * at, box.y + box.h / 2, 5000, 400)
+				expect(#page:carries()):to_be(1)
+				page:deliver(1, test.temp_dir())
+				page:finish_carry(true)
+				page:wait_for(function()
+					return #page:calls("deliver") == 1
+				end)
+				assert(not page:says("could not be sent"), "nothing failed")
+				expect(page:calls("deliver")[1].params.path):to_be("/home/me/kaynak/proje")
+			end
+		end
+	)
+end
+
+test("an application that asks before the drag is over and again after is one drag, with one strip", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	local into = test.temp_dir()
+	page:deliver(1, into)
+	page:finish_carry(true)
+	page:deliver(2, into)
+	says(page, "Sent 2 items")
+	expect(#page:get_by_role("button", { name = "Close" }):all()):to_be(1)
+	expect(#page:calls("deliver")):to_be(2)
+end)
+
+test("a Stop pressed before the drag is over still holds after it", function()
+	local page = open({ hold = { "deliver" } })
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	local into = test.temp_dir()
+	page:deliver(1, into)
+	says(page, "Sending 1 of 2")
+	page:get_by_role("button", { name = "Stop" }):click()
+	says(page, "Stopped")
+	page:finish_carry(true)
+	page:deliver(2, into)
+	expect(#page:calls("deliver")):to_be(1)
+end)
+
+test("a drag of a name is the drag that began, not the last one of the name that was from another folder", function()
+	local files = tree()
+	files["/home/me/a"] = { { name = "src", dir = true, size = 0, modified = 1 } }
+	files["/home/me/b"] = {
+		{ name = "src", dir = true, size = 0, modified = 1 },
+		{ name = "only-in-b.txt", size = 3, modified = 1 },
+	}
+	table.insert(files["/home/me"], { name = "a", dir = true, size = 0, modified = 6 })
+	table.insert(files["/home/me"], { name = "b", dir = true, size = 0, modified = 7 })
+	local page = open({ files = files, start = "/home/me/a" })
+	says(page, "src")
+	page:get_by_id("files/row/src"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	page:wait_for(function()
+		return #page:calls("deliver") == 1
+	end)
+	expect(page:calls("deliver")[1].params.path):to_be("/home/me/a/src")
+	-- The folder of the same name in another folder, asked for before the drag is over: the one that is dragged now.
+	page:get_by_role("button", { name = "Enclosing folder" }):click()
+	says(page, "Documents")
+	page:get_by_role("option", { name = "b" }):click()
+	page:press("enter")
+	says(page, "only-in-b.txt")
+	page:get_by_id("files/row/src"):drag_out(5000, 400)
+	page:deliver(1, test.temp_dir())
+	page:finish_carry(true)
+	page:wait_for(function()
+		return #page:calls("deliver") == 2
+	end)
+	expect(page:calls("deliver")[2].params.path):to_be("/home/me/b/src")
+end)
+
+test(
+	"a drag of a name that another drag of it had marks for is the files it began with, asked for before it is over",
+	function()
+		local page = open()
+		page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
+		page:finish_carry(true)
+		mark(page, "archive.pdf", "main.rs")
+		page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
+		-- The first of this drag is archive.pdf: the drag before it had main.rs alone.
+		page:deliver(1, test.temp_dir())
+		page:finish_carry(true)
+		page:wait_for(function()
+			return #page:calls("deliver") == 1
+		end)
+		expect(page:calls("deliver")[1].params.path):to_be("/home/me/archive.pdf")
+	end
+)
 
 test("what a drag out came to stays on the page until the person closes it, and what was left out is listed", function()
 	local page = open({
