@@ -382,7 +382,7 @@ end
 
 -- The work that is going is given up (what was done stays, and undo takes it back). What the program answers after it is
 -- given up is not told, so the page says it stopped and reads the folder again itself.
--- The page's own work comes first; where there is none, the drags that are going out (each of which has its Stop).
+-- The drags that are going out are not this: each has its Stop, and the palette has one for all of them.
 function files.cancel()
 	if S.busy ~= nil and S.busy.handle ~= nil then
 		b.cancel(S.busy.handle)
@@ -390,8 +390,6 @@ function files.cancel()
 		kit.toast("Stopped", "warn", 2)
 		files.unmark()
 		nav.refresh()
-	elseif S.busy == nil then
-		files.stop_sending()
 	end
 	return true
 end

@@ -172,6 +172,10 @@ end
 RUN.cancel = function()
 	return files.cancel()
 end
+
+RUN.stop_sending = function()
+	return files.stop_sending()
+end
 RUN.edit = function()
 	return files.edit()
 end

@@ -1637,27 +1637,34 @@ test("a place the application gave up is no failure to tell, and what is told of
 end)
 
 test(
-	"Escape stops a drag that is going out where nothing else takes it: the filter's words and the palette come first",
+	"Escape does not stop a drag that is going out: Stop is the strip's button and a command of the palette",
 	function()
 		local page = open({ hold = { "deliver" } })
+		-- Nothing is going out: the command is not on offer.
+		page:press("f1")
+		says(page, "Do it")
+		page:type("stop send")
+		gone(page, "Stop sending")
+		page:press("escape")
+		gone(page, "Do it")
 		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
 		page:finish_carry(true)
 		page:deliver(1, test.temp_dir())
 		says(page, "Sending archive.pdf")
-		-- Words in the filter: Escape lets them go, and the drag is not given up.
+		-- Escape is the filter's and the palette's, and where it is no one's it is still not Stop; the keys shown do not offer it.
+		page:press("escape")
 		page:type("arch")
 		says(page, "arch")
 		page:press("escape")
-		assert(not page:calls("deliver")[1].cancelled, "the filter's Escape is not Stop")
+		assert(not page:calls("deliver")[1].cancelled, "Escape is not Stop")
 		assert(page:says("Sending archive.pdf"), "it is still going")
-		-- The palette is open: Escape closes it.
+		assert(not page:says("Cancel"), "no key is offered for it")
+		-- The palette has it while the drag goes out.
 		page:press("f1")
 		says(page, "Do it")
-		page:press("escape")
-		gone(page, "Do it")
-		assert(not page:calls("deliver")[1].cancelled, "the palette's Escape is not Stop")
-		-- Nothing else wants it: it is Stop.
-		page:press("escape")
+		page:type("stop send")
+		says(page, "Stop sending")
+		page:press("enter")
 		says(page, "Stopped")
 		assert(page:calls("deliver")[1].cancelled, "the call is given up")
 	end

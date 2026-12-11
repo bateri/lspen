@@ -162,10 +162,18 @@ local TABLE = {
 		group = "Edit",
 		keys = { "escape" },
 		global = true,
-		-- The page's own work first; a drag going out only where nothing else takes Escape (a question, the palette or the
-		-- keys that are shown, the filter that has words): what is stopped is not brought back.
 		when = function()
-			return S.busy ~= nil or (kit.sending() and S.overlay == nil and S.filter.value == "")
+			return S.busy ~= nil
+		end,
+	},
+	-- A drag going out is stopped by the button of its strip and by this command, not by Escape: Escape leaves the field and
+	-- closes what is open, one key and one meaning, and what is stopped is not brought back.
+	{
+		id = "stop_sending",
+		title = "Stop sending",
+		group = "Edit",
+		when = function()
+			return kit.sending()
 		end,
 	},
 	{
