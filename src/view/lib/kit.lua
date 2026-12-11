@@ -54,6 +54,8 @@ local S = {
 	ask = nil,
 	sending = nil,
 	toasts = {},
+	-- The drags out that an application takes files from, each a strip with its bar and its result until it is closed.
+	outs = {},
 	-- Whether the places and the preview are on the page, as the room allows (what the person switched on may not fit).
 	side_on = true,
 	preview_on = nil,
@@ -206,6 +208,17 @@ local function carries(name)
 	return has ~= nil and has(name) == true
 end
 
+-- Whether a drag out is going (an application takes files from it and the strip of it has not come to its result), which
+-- the keys that give work up are for as the page's own work is.
+local function sending()
+	for _, run in S.outs do
+		if not run.final then
+			return true
+		end
+	end
+	return false
+end
+
 -- What a drag or files from another program may be put down on besides the rows of a list: a place of the side, a part
 -- of the path. Each is a folder, by the name of the element, made as the page is drawn; `dirs` is the folder a column
 -- before the open one stands for, by the name of its list.
@@ -289,6 +302,7 @@ return {
 	said = said,
 	wall = wall,
 	carries = carries,
+	sending = sending,
 	pressable = pressable,
 	pressed = pressed,
 	forget_pressables = forget_pressables,

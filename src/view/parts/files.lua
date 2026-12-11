@@ -107,32 +107,39 @@ local WHY = "This name has a line break or a control character, so a terminal ca
 -- The most files a drag says it is, and the longest name of one: what the kit takes of a carry.
 local MOST_FILES, LONGEST_NAME = 64, 255
 
--- The files among `paths` that a drag may say it is for the applications that take files: the plain ones, by name and
--- size (a folder is no file to write, a link has the size of the link, not of the file it leads to, and a name that
--- cannot be in a line is none the kit takes), and where each of them is, in the same order.
+-- The entries among `paths` that a drag may say it carries for the applications that take files: the plain files, by
+-- name and size, and (where the kit has folders) the folders, by name alone, and where each of them is, in the same
+-- order. A link is neither (it has the size of the link, not of what it leads to, and a folder that is a link is not
+-- walked), and a name that cannot be in a line is none the kit takes.
 local function files_of(paths)
 	local said, where = {}, {}
+	local folders = kit.carries("element.carry_folders")
 	for _, path in paths do
 		local entry = nav.entry_of_path(path)
 		if
 			entry ~= nil
-			and not entry.dir
 			and not entry.link
 			and #said < MOST_FILES
 			and #entry.name <= LONGEST_NAME
 			and carriable(entry.name)
-			and type(entry.size) == "number"
 		then
-			said[#said + 1] = { name = entry.name, size = math.floor(entry.size) }
-			where[#where + 1] = path
+			if entry.dir then
+				if folders then
+					said[#said + 1] = { name = entry.name, folder = true }
+					where[#where + 1] = path
+				end
+			elseif type(entry.size) == "number" then
+				said[#said + 1] = { name = entry.name, size = math.floor(entry.size) }
+				where[#where + 1] = path
+			end
 		end
 	end
 	return said, where
 end
 
 -- What a drag of the name at `where` carries out of the view: the names marked, where it is one of them, else itself.
--- A terminal is given the line of all of them; an application that takes files is given the plain files among them
--- (where the kit has them), which it is never given as words.
+-- A terminal is given the line of all of them; an application that takes files is given the plain files among them,
+-- and the folders where the kit takes them (where the kit has files), which it is never given as words.
 local group = nil
 function files.carry_of(where, marked_here)
 	local line, said = nil, nil
@@ -375,6 +382,7 @@ end
 
 -- The work that is going is given up (what was done stays, and undo takes it back). What the program answers after it is
 -- given up is not told, so the page says it stopped and reads the folder again itself.
+-- The page's own work comes first; where there is none, the drags that are going out (each of which has its Stop).
 function files.cancel()
 	if S.busy ~= nil and S.busy.handle ~= nil then
 		b.cancel(S.busy.handle)
@@ -382,6 +390,8 @@ function files.cancel()
 		kit.toast("Stopped", "warn", 2)
 		files.unmark()
 		nav.refresh()
+	elseif S.busy == nil then
+		files.stop_sending()
 	end
 	return true
 end
@@ -529,79 +539,392 @@ function files.saving(event)
 	return true
 end
 
--- What the person dragged out when the drag ended, as the page had it then: the names that were marked and, of them,
--- the plain files in the order they were said. An application asks for the files after the drag is over and the page
--- may be made again by then (a name that was marked is gone, the folder was read again), so the files are what they
--- were at the end of the drag, which is what the application was given.
-local ended = nil
+-- What the person dragged out when the drag ended, as the page had it then, by the element that was dragged: what the
+-- application was told it was given (`said`, the entries by name, size and whether it is a folder) and where each is
+-- (`paths`). An application asks for the files after the drag is over and the page may be made again by then (a name
+-- that was marked is gone, the folder was read again, the person went into another folder), so it is what they were at
+-- the end of the drag, and a path is never worked out again from the folder that is open.
+local frozen = {}
 
-local function drag_state()
-	local marked = files.marked()
-	local set = {}
-	for _, where in marked do
-		set[where] = true
-	end
-	local _, paths = files_of(marked)
-	return { set = set, paths = paths }
-end
-
--- The system's drag of what the page said it carries is over.
-function files.carried(event)
-	ended = event.done ~= false and drag_state() or nil
-	return true
-end
-
--- What became of each file an application asked for, by the element and the number of the file: the page is told again,
--- with no place, of one the person gave up, and what the program says of that one after is not an error to show.
+-- What is being written for each file an application asked for, by the element and the number of the file: the page is told
+-- again, with no place, of one the person gave up, and what the program says of that one after is not an error to show.
 local delivered = {}
 
--- The path of the file an application asks for: it is the `index`th of the files the drag ended with, in the order
--- they were said, of the row that was dragged (its path, or its name in the open folder). Which file it is is the
--- carry's and the number's, never the name it lands under: the application may put it under another (`name 2.txt`
--- where the name is taken), and two files of a drag may have the same name. A number the drag has no file for is none.
-local function delivery_path(event)
-	local part = u:part_of(event.carry)
+-- The path of the name that was dragged: its key is a path in the tree, a name of the folder that is open in the others.
+local function carrier_path(id)
+	local part = u:part_of(id)
 	if part == nil or part.key == nil or S.here == nil then
 		return nil
 	end
-	local where = string.sub(part.key, 1, 1) == "/" and part.key or path_of(part.key)
-	local state = ended or drag_state()
-	local paths = state.paths
-	if not state.set[where] then
-		local _, single = files_of({ where })
-		paths = single
-	end
-	return paths[event.index]
+	return string.sub(part.key, 1, 1) == "/" and part.key or path_of(part.key)
 end
 
--- An application the drag was let go on asks for one of its files: the page is told where to write it (a place the
--- terminal made), and the program writes the file there, by the path the drag had for it. Nothing is said where it went
--- well: the file is in the application, as the person asked.
-function files.delivering(event)
-	local slot = tostring(event.carry) .. "#" .. tostring(event.index)
-	if event.handle == nil then
-		local sending = delivered[slot]
-		if sending ~= nil then
-			sending.given_up = true
-		end
-		return true
+-- What a drag of the name at `where` carried: the names marked where it is one of them, else itself.
+local function drag_state(where)
+	local marked = files.marked()
+	local set = {}
+	for _, each in marked do
+		set[each] = true
 	end
-	local path = delivery_path(event)
-	if path == nil then
-		kit.toast("That file could not be sent", "bad")
-		return true
+	local said, paths = files_of(set[where] and marked or { where })
+	return { said = said, paths = paths, run = nil, stopped = false }
+end
+
+-- The system's drag of what the page said it carries is over. What it carried is kept whether the system says something took
+-- it or not: an application that was let go on asks for its files after, and the answer is what the drag carried, not the
+-- page as it is by then (a drag that nothing took is never asked for, and what is kept of it is replaced by the next drag
+-- of the same name).
+function files.carried(event)
+	local where = carrier_path(event.id)
+	frozen[tostring(event.id)] = where ~= nil and drag_state(where) or nil
+	return true
+end
+
+-- --- What became of a drag out, shown until the person closes it -------------------------------------------------------
+
+-- Each drag an application takes files from is a run: the bar of how far it is and Stop while it goes, then what came of
+-- it (what was sent, what could not be, what was left out of a folder, what was stopped) until the person closes it. A
+-- result is not a passing note: the person is looking at the application the files went to, not at the page.
+local runs_made = 0
+
+-- The words that say why a name of a folder was left out, by what the program tells.
+local LEFT_OUT = {
+	unreadable = "could not be read",
+	special = "is not a file or a folder",
+	name = "has a name the place does not take",
+	exists = "was there already",
+	link = "could not be made as a link",
+	io = "could not be written",
+}
+
+-- What the lines of the result tell of what was left out at the most, and how many strips are drawn at once.
+local MOST_LINES, MOST_STRIPS = 5, 3
+
+local function run_of(state)
+	local said = state.said
+	runs_made += 1
+	local run = {
+		id = runs_made,
+		state = state,
+		name = said[1] ~= nil and said[1].name or "That file",
+		total = math.max(#said, 1),
+		items = {},
+		slots = {},
+		stamp = 0,
+		settled = 0,
+		inflight = 0,
+		sent = 0,
+		given_up = 0,
+		failed = {},
+		left_out = {},
+		left_out_count = 0,
+		stopped = false,
+		stopped_files = 0,
+		stopped_folders = 0,
+		final = false,
+		closed = false,
+	}
+	S.outs[#S.outs + 1] = run
+	state.run = run
+	return run
+end
+
+-- The run a delivery of `state` belongs to: the one it has, or a new one where it has none or the person closed it.
+local function run_for(state)
+	local run = state.run
+	if run == nil or run.closed then
+		return run_of(state)
 	end
-	local sending = { given_up = false }
-	delivered[slot] = sending
-	kit.call("deliver", { handle = event.handle, path = path }, function(_, err)
-		if delivered[slot] == sending then
-			delivered[slot] = nil
+	return run
+end
+
+-- How far the drag is, from 0 to 1: what is done with, and how far each file or folder that goes is of its own bytes (a
+-- folder is told as far as its bytes in all, where the program could count them).
+function files.fraction(run)
+	local done = run.settled
+	for _, item in run.items do
+		if not item.ended and item.total ~= nil and item.total > 0 then
+			done += math.min(item.done / item.total, 1)
 		end
-		if err ~= nil and not sending.given_up then
-			kit.toast(kit.said(err), "bad")
+	end
+	return math.min(done / run.total, 1)
+end
+
+-- The run is over when what it was asked for is done with; where the application asks for no more for a while it is
+-- over too (a person who gave a drag up in the application, or an application that asked for part of it).
+local function settle(run)
+	if run.inflight > 0 or run.stopped then
+		return
+	end
+	if run.settled >= run.total then
+		run.final = true
+		return
+	end
+	local stamp = run.stamp
+	kit.after(3, function()
+		if run.stamp == stamp and run.inflight == 0 then
+			run.final = true
 		end
 		return true
 	end)
+end
+
+-- Gives the drag up: what is going is cancelled (the program gives the places up, and nothing of a folder that is not
+-- whole stays), and what the application asks for after is not sent. A call that was given up is not answered, so the
+-- page says it is stopped itself.
+local function stop(run)
+	if run.final or run.stopped then
+		return
+	end
+	run.stopped, run.state.stopped = true, true
+	for _, item in run.items do
+		if not item.ended then
+			item.ended = true
+			if item.folder then
+				run.stopped_folders += 1
+			else
+				run.stopped_files += 1
+			end
+			if item.handle ~= nil then
+				b.cancel(item.handle)
+			end
+			if delivered[item.slot] == item then
+				delivered[item.slot] = nil
+			end
+		end
+	end
+	run.inflight, run.settled, run.final = 0, run.total, true
+end
+
+-- Whether the entry the kit says the drag carried at a number is the one the page means by it. A kit that tells the
+-- entry (`element.carry_folders`) is asked, and what is not the same name, the same kind and (for a file) the same size
+-- is not sent: the page's list moved since the drag began, and the number is another file now. A kit that does not tell
+-- it has no entry to be asked.
+local function same(said, event)
+	if not kit.carries("element.carry_folders") then
+		return true
+	end
+	local entry = event.entry
+	return entry ~= nil
+		and entry.name == said.name
+		and (entry.folder == true) == (said.folder == true)
+		and (said.folder == true or entry.size == said.size)
+end
+
+-- An application the drag was let go on asks for one of its files or folders: the page is told where to write it (a place
+-- the terminal made), and the program writes it there, by the path the drag had for it. The file is the `index`th of what
+-- the drag carried, and what the kit says it carried there has to be the same: where it is not, nothing is sent (never
+-- another file's bytes under the name the application was promised), and it is told with what failed.
+function files.delivering(event)
+	local key = tostring(event.carry)
+	local slot = key .. "#" .. tostring(event.index)
+	local state = frozen[key]
+	if state == nil then
+		state = { said = {}, paths = {}, stopped = false }
+		frozen[key] = state
+	end
+	if state.stopped then
+		return true
+	end
+	if event.handle == nil then
+		local sending_item = delivered[slot]
+		if sending_item ~= nil then
+			-- The place is gone: what is writing to it is given up, and what the program says of that is not asked for.
+			sending_item.given_up, sending_item.ended = true, true
+			delivered[slot] = nil
+			if sending_item.handle ~= nil then
+				b.cancel(sending_item.handle)
+			end
+			local was = sending_item.run
+			was.inflight -= 1
+			was.settled += 1
+			was.given_up += 1
+			settle(was)
+		elseif state.run ~= nil and not state.run.closed and not state.run.slots[slot] then
+			local run = state.run
+			run.slots[slot] = true
+			run.given_up += 1
+			run.settled += 1
+			settle(run)
+		end
+		return true
+	end
+	local run = run_for(state)
+	run.slots[slot] = true
+	run.stamp += 1
+	run.final = false
+	local said, path = state.said[event.index], state.paths[event.index]
+	if said == nil or path == nil or not same(said, event) then
+		run.failed[#run.failed + 1] = {
+			name = event.entry ~= nil and event.entry.name or (said ~= nil and said.name or nil),
+			why = said ~= nil and "It is not what was dragged any more."
+				or "The application asked for a file the drag did not have.",
+		}
+		run.settled += 1
+		settle(run)
+		return true
+	end
+	local item = {
+		name = said.name,
+		folder = said.folder == true,
+		done = 0,
+		total = said.size,
+		given_up = false,
+		ended = false,
+		slot = slot,
+		run = run,
+	}
+	delivered[slot] = item
+	run.items[#run.items + 1] = item
+	run.inflight += 1
+	item.handle = kit.call(
+		"deliver",
+		{ handle = event.handle, path = path, folder = item.folder or nil },
+		function(told, err)
+			if item.ended then
+				return true
+			end
+			item.ended = true
+			run.inflight -= 1
+			run.settled += 1
+			if delivered[slot] == item then
+				delivered[slot] = nil
+			end
+			if item.given_up or (err ~= nil and err.code == "cancelled") then
+				-- Given up by the person in the application (the place is gone): no failure to tell.
+				run.given_up += 1
+			elseif err ~= nil then
+				run.failed[#run.failed + 1] = { name = item.name, why = kit.said(err) }
+			else
+				run.sent += 1
+				for _, each in (told ~= nil and told.left_out or {}) do
+					run.left_out[#run.left_out + 1] = { path = item.name .. "/" .. each.path, reason = each.reason }
+				end
+				run.left_out_count += told ~= nil and told.left_out_count or 0
+			end
+			settle(run)
+			return true
+		end,
+		function(report)
+			if not item.ended then
+				item.done = report.done or item.done
+				item.total = report.total or item.total
+			end
+			return true
+		end
+	)
+	return true
+end
+
+-- What a drag out came to, for the person: the tone, the words at the head and the lines under them.
+function files.result(run)
+	local what = run.total == 1 and run.name or (run.total .. " items")
+	local tone, head = "ok", "Sent " .. what
+	local lines = {}
+	for _, each in run.failed do
+		lines[#lines + 1] = (run.total > 1 and each.name ~= nil and (each.name .. ": ") or "") .. each.why
+	end
+	if #run.failed > 0 then
+		tone = "bad"
+		head = #run.failed == 1 and ((run.failed[1].name or "A file") .. " could not be sent")
+			or string.format("%d of %d could not be sent", #run.failed, math.max(run.total, #run.failed))
+	elseif run.stopped then
+		tone, head = "warn", "Stopped"
+		-- What the program can give up is a folder (at the file it is on) and the files not begun; a file that is going is
+		-- sent whole, since the terminal's writing of one cannot be stopped from here.
+		if run.stopped_folders > 0 then
+			lines[#lines + 1] = "A folder that was not whole is not left where it was going."
+		end
+		if run.stopped_files > 0 then
+			lines[#lines + 1] = "A file that was already going may still arrive whole."
+		end
+	elseif run.given_up > 0 then
+		tone, head = "warn", "Given up in the application"
+	elseif run.sent < run.total then
+		-- The application asked for part of the drag and no more: the rest was not sent, and it is not said to be.
+		tone, head = "warn", string.format("Sent %d of %d", run.sent, run.total)
+	elseif run.left_out_count > 0 then
+		tone = "warn"
+		head = string.format("Sent %s, with %d left out", what, run.left_out_count)
+	end
+	if run.stopped and run.sent > 0 then
+		table.insert(lines, 1, string.format("%d of %d was sent whole.", run.sent, run.total))
+	end
+	for index, each in run.left_out do
+		if index > MOST_LINES then
+			break
+		end
+		lines[#lines + 1] = each.path
+			.. " "
+			.. (LEFT_OUT[each.reason] or ("was refused (" .. tostring(each.reason) .. ")"))
+	end
+	if run.left_out_count > MOST_LINES then
+		lines[#lines + 1] = string.format("and %d more left out", run.left_out_count - MOST_LINES)
+	end
+	return tone, head, lines
+end
+
+-- One strip for each drag out: the bar and Stop while it goes, its result and a button to close it after.
+function files.strips(root)
+	-- The newest few are drawn; the ones before them are there behind, and come when those are closed.
+	local first = math.max(#S.outs - MOST_STRIPS + 1, 1)
+	if first > 1 then
+		root:child(
+			b.text(string.format("%d earlier results behind these", first - 1))
+				:color("dim")
+				:text_size(12)
+				:px(12)
+				:py(2)
+				:no_shrink()
+		)
+	end
+	for index = first, #S.outs do
+		local run = S.outs[index]
+		local id = "out" .. run.id
+		local words = b.div():col():gap(4):min_w(0)
+		local props = { words = words }
+		if run.final then
+			local tone, head, lines = files.result(run)
+			words:child(b.text(head):weight(600):wrap())
+			for _, line in lines do
+				words:child(b.text(line):color("dim"):text_size(12):wrap())
+			end
+			props.tone, props.dismiss = tone, "Close"
+		else
+			local at = math.min(run.settled + 1, run.total)
+			words:child(
+				b.text(run.total == 1 and ("Sending " .. run.name) or string.format("Sending %d of %d", at, run.total))
+			)
+			words:child(u:progress(files.fraction(run), { label = "Sending" }))
+			props.tone, props.actions = "info", { { key = "stop", title = "Stop" } }
+		end
+		root:child(u:banner(id, props))
+	end
+end
+
+-- What the person did to the strip of a drag out: Stop, or close.
+function files.out_action(id, action)
+	for index, run in S.outs do
+		if run.id == id then
+			if action.kind == "press" and action.key == "stop" then
+				stop(run)
+			elseif action.kind == "dismiss" then
+				run.closed = true
+				table.remove(S.outs, index)
+			else
+				return nil
+			end
+			return true
+		end
+	end
+	return nil
+end
+
+-- Gives up the drags that are going.
+function files.stop_sending()
+	for _, run in S.outs do
+		stop(run)
+	end
 	return true
 end
 
@@ -748,6 +1071,10 @@ end
 
 -- An answer of the question that was asked: whether it was one, and its reply.
 function files.action(action)
+	local out = string.match(tostring(action.from), "^out(%d+)$")
+	if out ~= nil then
+		return files.out_action(tonumber(out), action)
+	end
 	if action.from ~= "ask" then
 		return nil
 	end

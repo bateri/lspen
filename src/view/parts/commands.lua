@@ -162,8 +162,10 @@ local TABLE = {
 		group = "Edit",
 		keys = { "escape" },
 		global = true,
+		-- The page's own work first; a drag going out only where nothing else takes Escape (a question, the palette or the
+		-- keys that are shown, the filter that has words): what is stopped is not brought back.
 		when = function()
-			return S.busy ~= nil
+			return S.busy ~= nil or (kit.sending() and S.overlay == nil and S.filter.value == "")
 		end,
 	},
 	{

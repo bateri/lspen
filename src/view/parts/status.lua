@@ -18,7 +18,7 @@ end
 -- The keys a person starts with, from the table, each once: a key that has a button is on its tip.
 local function hints(narrow)
 	local row = b.div():row():items_center():gap(14):no_shrink()
-	if S.busy ~= nil then
+	if commands.enabled(commands.get("cancel")) then
 		return row:child(chip(commands.label("cancel") .. "  " .. commands.get("cancel").hint))
 	end
 	for _, id in { "enter", "palette", "help" } do

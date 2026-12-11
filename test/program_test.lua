@@ -35,9 +35,21 @@ local function stand_in()
 		fs.write(to, "received:" .. tostring(handle))
 		return 9
 	end
-	ops.send = function(handle, from)
-		launched[#launched + 1] = { send = handle, from = from }
+	ops.send = function(handle, from, options)
+		launched[#launched + 1] = { send = handle, from = from, options = options }
 		return 1
+	end
+	-- A folder is sent as the test says (`launched.folder`): what it answers, and what it tells of how far it is.
+	ops.send_folder = function(handle, from, options)
+		local made = { send_folder = handle, from = from, options = options }
+		launched[#launched + 1] = made
+		for _, sent in launched.folder_progress or {} do
+			made.went_on = options.progress(sent)
+			if made.went_on == false then
+				error({ code = "ended", message = "The folder was given up." })
+			end
+		end
+		return launched.folder or { bytes = 0, files = 0, folders = 0, links = 0, left_out = {} }
 	end
 	ops.run = function(argv, cwd)
 		launched[#launched + 1] = { argv = argv, cwd = cwd }
@@ -595,13 +607,140 @@ test(
 		expect(launched[#launched].send):to_be("h2")
 		expect(launched[#launched].from):to_be(path.join(root, "a.txt"))
 		local sent = #launched
-		-- A folder is no file to write, and a file that is gone is gone: nothing reaches the place.
+		-- A folder the page did not say it carried as one is no file to write, and a file that is gone is gone: nothing reaches the place.
 		local ok, folder = pcall(run, app, "deliver", { handle = "h3", path = path.join(root, "docs") })
 		expect(ok):to_be(false)
 		expect(folder.code):to_be("invalid")
 		local ok2, gone = pcall(run, app, "deliver", { handle = "h4", path = path.join(root, "nothing") })
 		expect(ok2):to_be(false)
 		expect(gone.code):to_be("not-found")
+		expect(#launched):to_be(sent)
+	end
+)
+
+test("a folder dragged out is written by the program as a folder, told how far it is, with what it left out", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local docs = path.join(root, "docs")
+	fs.write(path.join(docs, "x.txt"), string.rep("x", 100))
+	fs.write(path.join(docs, "y.txt"), string.rep("y", 50))
+	local left = {}
+	for index = 1, 300 do
+		left[index] = { path = "raw/" .. index, reason = "unreadable" }
+	end
+	launched.folder = { bytes = 150, files = 2, folders = 1, links = 0, left_out = left }
+	launched.folder_progress = { 100, 150 }
+	local told = {}
+	local watched = call()
+	watched.progress = function(_, done, total)
+		told[#told + 1] = { done = done, total = total }
+	end
+	local answer = app.calls.deliver.run({ handle = "h5", path = docs, folder = true }, watched)
+	local made = launched[#launched]
+	expect(made.send_folder):to_be("h5")
+	expect(made.from):to_be(docs)
+	-- Its bytes in all were counted before it was sent, and the page is told how far it is of them.
+	expect(told[#told]):to_equal({ done = 150, total = 150 })
+	expect(answer.folder):to_be(true)
+	expect(answer.files):to_be(2)
+	expect(answer.left_out_count):to_be(300)
+	expect(#answer.left_out):to_be(200)
+	expect(answer.left_out[1]):to_equal({ path = "raw/1", reason = "unreadable" })
+	launched.folder, launched.folder_progress = nil, nil
+end)
+
+test(
+	"the bytes a folder is counted as are those of its files: a link's own size and a folder's are not among them",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		local docs = path.join(root, "docs")
+		fs.write(path.join(docs, "x.txt"), string.rep("x", 100))
+		fs.mkdir(path.join(docs, "inner"), { parents = true })
+		fs.write(path.join(docs, "inner", "y.txt"), string.rep("y", 50))
+		fs.symlink("/nowhere/" .. string.rep("t", 300), path.join(docs, "far"))
+		launched.folder = { bytes = 150, files = 2, folders = 1, links = 1, left_out = {} }
+		launched.folder_progress = { 150 }
+		local told = {}
+		local watched = call()
+		watched.progress = function(_, done, total)
+			told[#told + 1] = { done = done, total = total }
+		end
+		app.calls.deliver.run({ handle = "h7", path = docs, folder = true }, watched)
+		launched.folder, launched.folder_progress = nil, nil
+		expect(told[#told]):to_equal({ done = 150, total = 150 })
+	end
+)
+
+test("a folder that takes too long to count is sent all the same, and its bytes are not told", function()
+	local root = tree()
+	local app = started(root)
+	run(app, "open", { dir = root })
+	local docs = path.join(root, "docs")
+	fs.write(path.join(docs, "x.txt"), string.rep("x", 100))
+	launched.folder = { bytes = 100, files = 1, folders = 0, links = 0, left_out = {} }
+	launched.folder_progress = { 100 }
+	local told = {}
+	local watched = call()
+	watched.progress = function(_, done, total)
+		told[#told + 1] = { done = done, total = total }
+	end
+	local seconds = ops.count_seconds
+	ops.count_seconds = 0
+	local ok, answer = pcall(app.calls.deliver.run, { handle = "h9", path = docs, folder = true }, watched)
+	ops.count_seconds = seconds
+	launched.folder, launched.folder_progress = nil, nil
+	expect(ok):to_be(true)
+	expect(answer.folder):to_be(true)
+	expect(told[#told].done):to_be(100)
+	expect(told[#told].total):to_be_nil()
+end)
+
+test(
+	"a folder the page gave up is given up by what it says of how far it is, and a file's bytes are told too",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		launched.folder_progress = { 1, 2 }
+		local given_up = call()
+		given_up.cancelled = true
+		local ok, failed =
+			pcall(app.calls.deliver.run, { handle = "h6", path = path.join(root, "docs"), folder = true }, given_up)
+		expect(ok):to_be(false)
+		expect(failed.code):to_be("ended")
+		expect(launched[#launched].went_on):to_be(false)
+		launched.folder_progress = nil
+		-- A file is told as it goes, and can go on (it cannot be stopped from here: the call is cancelled).
+		run(app, "deliver", { handle = "h7", path = path.join(root, "a.txt") })
+		expect(type(launched[#launched].options.progress)):to_be("function")
+	end
+)
+
+test(
+	"what is let go is what was dragged: a link, a file where a folder was and a folder where a file was are turned away",
+	function()
+		local root = tree()
+		local app = started(root)
+		run(app, "open", { dir = root })
+		local linked = path.join(root, "linked")
+		fs.symlink(path.join(root, "docs"), linked)
+		local sent = #launched
+		for _, case in
+			{
+				{ path = linked, folder = true },
+				{ path = linked },
+				{ path = path.join(root, "a.txt"), folder = true },
+				{ path = path.join(root, "docs") },
+				{ path = path.join(root, "docs"), folder = false },
+			}
+		do
+			local ok, failed = pcall(run, app, "deliver", { handle = "h8", path = case.path, folder = case.folder })
+			expect(ok):to_be(false)
+			expect(failed.code):to_be("invalid")
+		end
 		expect(#launched):to_be(sent)
 	end
 )
@@ -646,7 +785,7 @@ test("the parameters the page sends are the ones the program checks, and what is
 		rename = { path = "/a/b", name = "c" },
 		launch = { action = "enter", path = "/a/b" },
 		send = { handle = "h", path = "/a/b" },
-		deliver = { handle = "h", path = "/a/b" },
+		deliver = { handle = "h", path = "/a/b", folder = true },
 	}
 	for name, params in pairs(good) do
 		expect(pcall(schema.check, calls[name].params, params)):to_be(true)

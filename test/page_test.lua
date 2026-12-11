@@ -344,9 +344,10 @@ local function program(options)
 	function calls.deliver(params)
 		local why = options.refuse ~= nil and options.refuse[params.path] or nil
 		if why ~= nil then
-			error({ code = "io", message = why })
+			error(type(why) == "table" and why or { code = "io", message = why })
 		end
-		return { size = 1 }
+		local told = options.told ~= nil and options.told[params.path] or nil
+		return told or { size = 1 }
 	end
 	function calls.remember(params)
 		for name, value in pairs(params) do
@@ -1311,7 +1312,7 @@ test(
 )
 
 test(
-	"what is dragged out is also the plain files, by name and size, for the applications that take files, and a folder or a link is not one",
+	"what is dragged out is also the plain files, by name and size, and the folders, by name, for the applications that take them, and a link is neither",
 	function()
 		local files = tree()
 		table.insert(files["/home/me"], { name = "linked.txt", size = 9, modified = 1, link = true })
@@ -1323,18 +1324,38 @@ test(
 		expect(carried.text):to_be(
 			"'/home/me/Documents' '/home/me/archive.pdf' '/home/me/linked.txt' '/home/me/main.rs'"
 		)
-		-- Another application is given the plain files, and never the line as words.
+		-- Another application is given the plain files and the folder, and never the line as words.
 		expect(carried.files):to_equal({
+			{ name = "Documents", size = 0, folder = true },
 			{ name = "archive.pdf", size = 700000 },
 			{ name = "main.rs", size = 300 },
 		})
 		page:finish_carry(true)
-		-- A folder alone is words only: it has no file to write.
+		-- A folder alone is a folder to an application that takes folders, and words to a terminal.
 		local alone = open({ files = files })
 		alone:get_by_id("files/row/Documents"):drag_out(5000, 400)
 		carried = alone:carries()[1]
 		expect(carried.text):to_be("'/home/me/Documents'")
-		expect(carried.files):to_be_nil()
+		expect(carried.files):to_equal({ { name = "Documents", size = 0, folder = true } })
+		-- A kit that does not take folders is given the files among them, and a folder alone is words only.
+		local older = program({ files = files })
+		local start = older.calls.start
+		older.calls.start = function()
+			local told = start()
+			told.without = { "element.carry_folders" }
+			return told
+		end
+		local page_without = test.open({ calls = older.calls, size = { 1100, 700 } })
+		expect(page_without):to_say("archive.pdf")
+		mark(page_without, "Documents", "archive.pdf")
+		page_without:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+		expect(page_without:carries()[1].files):to_equal({ { name = "archive.pdf", size = 700000 } })
+		page_without:finish_carry(true)
+		local folder_alone = test.open({ calls = older.calls, size = { 1100, 700 } })
+		expect(folder_alone):to_say("Documents")
+		folder_alone:get_by_id("files/row/Documents"):drag_out(5000, 400)
+		expect(folder_alone:carries()[1].text):to_be("'/home/me/Documents'")
+		expect(folder_alone:carries()[1].files):to_be_nil()
 	end
 )
 
@@ -1353,7 +1374,7 @@ test("each file an application asks for is written by the program to the place t
 	local asked = page:calls("deliver")
 	expect(asked[1].params):to_equal({ handle = second.handle, path = "/home/me/main.rs" })
 	expect(asked[2].params):to_equal({ handle = first.handle, path = "/home/me/archive.pdf" })
-	assert(not page:says("could not be sent"), "nothing is said of what went well")
+	assert(not page:says("could not be sent"), "nothing failed")
 end)
 
 test("a file that could not be written is told, and one the person gave up is not sent at all", function()
@@ -1362,12 +1383,13 @@ test("a file that could not be written is told, and one the person gave up is no
 	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
 	page:finish_carry(true)
 	local into = test.temp_dir()
-	-- The person gave up the first before it was asked of the program: nothing is sent and nothing is said.
+	-- The person gave up the first before it was asked of the program: nothing is sent and it is no failure.
 	page:give_up_delivery(1)
 	page:deliver(2, into)
+	says(page, "main.rs could not be sent")
 	says(page, "Main could not be written.")
 	expect(#page:calls("deliver")):to_be(1)
-	assert(not page:says("could not be sent"), "the file that was given up is not told as a failure")
+	assert(not page:says("archive.pdf could not"), "the file that was given up is not told as a failure")
 end)
 
 test("the files an application is sent are the ones the drag ended with, whatever the marks became after", function()
@@ -1390,12 +1412,14 @@ test("a number the drag has no file for when it ended is not sent, and the one i
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")
 	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
-	-- main.rs was unmarked before the drag was over: the application has two files and the drag ended with one.
-	mark(page, "main.rs")
+	-- main.rs was unmarked before the drag was over (by the keyboard: a press of the pointer ends the drag): the application
+	-- has two files and the drag ended with one.
+	page:press("down")
+	page:press("space")
 	page:finish_carry(true)
 	local into = test.temp_dir()
 	page:deliver(2, into)
-	says(page, "That file could not be sent")
+	says(page, "The application asked for a file the drag did not have.")
 	expect(#page:calls("deliver")):to_be(0)
 	page:deliver(1, into)
 	page:wait_for(function()
@@ -1424,7 +1448,231 @@ test("a file is the drag's by its number, whatever name the application puts it 
 	local asked = page:calls("deliver")
 	expect(asked[1].params):to_equal({ handle = second.handle, path = "/home/me/main.rs" })
 	expect(asked[2].params):to_equal({ handle = first.handle, path = "/home/me/archive.pdf" })
-	assert(not page:says("could not be sent"), "nothing is said of what went well")
+	assert(not page:says("could not be sent"), "nothing failed")
+end)
+
+test("a number the kit says is one file and the page has another for is not sent, and the person is told", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
+	-- archive.pdf was unmarked before the drag was over (by the keyboard: a press of the pointer ends the drag): the
+	-- application was told its first file is archive.pdf, and the first the page has now is main.rs.
+	page:press("up")
+	page:press("space")
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	says(page, "archive.pdf could not be sent")
+	says(page, "It is not what was dragged any more.")
+	expect(#page:calls("deliver")):to_be(0)
+end)
+
+test(
+	"a drag is let go on an application after the person went into another folder, and its files are the ones dragged",
+	function()
+		local files = tree()
+		table.insert(files["/home/me/Documents"], { name = "main.rs", size = 300, modified = 1 })
+		local page = open({ files = files })
+		mark(page, "archive.pdf", "main.rs")
+		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+		page:finish_carry(true)
+		-- The folder the drag came from is not the open one now, and it has a main.rs too.
+		page:get_by_role("option", { name = "Documents" }):click()
+		page:press("enter")
+		says(page, "report.txt")
+		local placed = page:deliver(2, test.temp_dir())
+		page:wait_for(function()
+			return #page:calls("deliver") == 1
+		end)
+		expect(page:calls("deliver")[1].params):to_equal({ handle = placed.handle, path = "/home/me/main.rs" })
+	end
+)
+
+test("a kit that does not tell what the drag carried is sent by the number, as it was", function()
+	local made = program()
+	local start = made.calls.start
+	made.calls.start = function()
+		local told = start()
+		told.without = { "element.carry_folders" }
+		return told
+	end
+	local page = test.open({ calls = made.calls, size = { 1100, 700 } })
+	expect(page):to_say("archive.pdf")
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(2, test.temp_dir())
+	page:wait_for(function()
+		return #page:calls("deliver") == 1
+	end)
+	expect(page:calls("deliver")[1].params.path):to_be("/home/me/main.rs")
+end)
+
+test("a folder is written by the program as a folder, with the files among what was dragged", function()
+	local page = open()
+	mark(page, "Documents", "archive.pdf")
+	page:get_by_id("files/row/Documents"):drag_out(5000, 400)
+	local carried = page:carries()[1]
+	expect(carried.files):to_equal({
+		{ name = "Documents", size = 0, folder = true },
+		{ name = "archive.pdf", size = 700000 },
+	})
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	local folder = page:deliver(1, into)
+	local file = page:deliver(2, into)
+	expect(folder.folder):to_be(true)
+	page:wait_for(function()
+		return #page:calls("deliver") == 2
+	end)
+	local asked = page:calls("deliver")
+	expect(asked[1].params):to_equal({ handle = folder.handle, path = "/home/me/Documents", folder = true })
+	expect(asked[2].params):to_equal({ handle = file.handle, path = "/home/me/archive.pdf" })
+end)
+
+test("what a drag out came to stays on the page until the person closes it, and what was left out is listed", function()
+	local page = open({
+		told = {
+			["/home/me/Documents"] = {
+				folder = true,
+				left_out_count = 7,
+				left_out = {
+					{ path = "raw/a.cr3", reason = "unreadable" },
+					{ path = "run.sock", reason = "special" },
+					{ path = "x", reason = "name" },
+					{ path = "y", reason = "link" },
+					{ path = "z", reason = "io" },
+				},
+			},
+		},
+	})
+	page:get_by_id("files/row/Documents"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	says(page, "Sent Documents, with 7 left out")
+	says(page, "Documents/raw/a.cr3 could not be read")
+	says(page, "Documents/run.sock is not a file or a folder")
+	says(page, "and 2 more left out")
+	-- It is not a note that goes: the person goes on and it is there still.
+	page:get_by_role("option", { name = "Projects" }):click()
+	page:press("enter")
+	page:wait_for(function()
+		return page:says("Projects") and page:get_by_role("button", { name = "Close" }):exists()
+	end)
+	assert(page:says("Sent Documents, with 7 left out"), "the result is still there")
+	page:get_by_role("button", { name = "Close" }):click()
+	gone(page, "Sent Documents, with 7 left out")
+end)
+
+test("a file that was sent is told as sent, and stays too", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	page:deliver(1, into)
+	page:deliver(2, into)
+	says(page, "Sent 2 items")
+	assert(page:get_by_role("button", { name = "Close" }):exists(), "it is closed by the person")
+end)
+
+test("a drag has one bar however many files it asks for, and Stop gives all of them up", function()
+	local page = open({ hold = { "deliver" } })
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	local into = test.temp_dir()
+	page:deliver(1, into)
+	page:deliver(2, into)
+	says(page, "Sending 1 of 2")
+	expect(#page:get_by_role("progress"):all()):to_be(1)
+	expect(page:get_by_role("progress")):to_have_value("0%")
+	-- Half of the first file is out: a quarter of the drag.
+	local first = page:calls("deliver")[1]
+	page:tell(string.format('{"progress":{"id":%d,"done":350000,"total":700000}}', first.id))
+	expect(page:get_by_role("progress")):to_have_value("25%")
+	page:get_by_role("button", { name = "Stop" }):click()
+	says(page, "Stopped")
+	says(page, "A file that was already going may still arrive whole.")
+	for _, call in ipairs(page:calls("deliver")) do
+		assert(call.cancelled, "each call that was going is given up")
+	end
+	-- What the application asks for after is not sent, and the strip is where it was.
+	page:deliver(1, into)
+	expect(#page:calls("deliver")):to_be(2)
+	page:get_by_role("button", { name = "Close" }):click()
+	gone(page, "Stopped")
+end)
+
+test("an application that asks for part of a drag and no more is told as part of it, not as all", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	-- The second file is never asked for: after a while the drag is over, and it says how much of it went.
+	says(page, "Sent 1 of 2")
+	assert(not page:says("Sent 2 items"), "what was not asked for was not sent")
+end)
+
+test("a place the application gives up gives its call up too, and is counted as given up", function()
+	local page = open({ hold = { "deliver" } })
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	says(page, "Sending archive.pdf")
+	page:give_up_delivery(1)
+	says(page, "Given up in the application")
+	assert(page:calls("deliver")[1].cancelled, "the program stops writing a place that is gone")
+end)
+
+test("a place the application gave up is no failure to tell, and what is told of it is that it was given up", function()
+	local page =
+		open({ refuse = { ["/home/me/archive.pdf"] = { code = "cancelled", message = "The place was given up." } } })
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	says(page, "Given up in the application")
+	assert(not page:says("could not be sent"), "it is not a failure")
+	assert(not page:says("The place was given up."), "and the program's words are not shown")
+end)
+
+test(
+	"Escape stops a drag that is going out where nothing else takes it: the filter's words and the palette come first",
+	function()
+		local page = open({ hold = { "deliver" } })
+		page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+		page:finish_carry(true)
+		page:deliver(1, test.temp_dir())
+		says(page, "Sending archive.pdf")
+		-- Words in the filter: Escape lets them go, and the drag is not given up.
+		page:type("arch")
+		says(page, "arch")
+		page:press("escape")
+		assert(not page:calls("deliver")[1].cancelled, "the filter's Escape is not Stop")
+		assert(page:says("Sending archive.pdf"), "it is still going")
+		-- The palette is open: Escape closes it.
+		page:press("f1")
+		says(page, "Do it")
+		page:press("escape")
+		gone(page, "Do it")
+		assert(not page:calls("deliver")[1].cancelled, "the palette's Escape is not Stop")
+		-- Nothing else wants it: it is Stop.
+		page:press("escape")
+		says(page, "Stopped")
+		assert(page:calls("deliver")[1].cancelled, "the call is given up")
+	end
+)
+
+test("a drag the system says nothing took is still sent what it carried to an application that asks", function()
+	local page = open()
+	mark(page, "archive.pdf", "main.rs")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(false)
+	local placed = page:deliver(2, test.temp_dir())
+	page:wait_for(function()
+		return #page:calls("deliver") == 1
+	end)
+	expect(page:calls("deliver")[1].params):to_equal({ handle = placed.handle, path = "/home/me/main.rs" })
 end)
 
 test("a name that begins with a dot is given to the application without it, and is sent all the same", function()

@@ -424,19 +424,35 @@ function calls.new(options: { config: string?, start: string? }?)
 		end,
 	}
 
-	-- Writes a file the person dragged out of the view to the place an application asked for (Finder, Mail): the plain
-	-- file at `path` goes to the place `handle` names, which the terminal made for the view and no other.
+	-- Writes what the person dragged out of the view to the place an application asked for (Finder, Mail): the plain
+	-- file at `path` goes to the place `handle` names, which the terminal made for the view and no other, or the folder
+	-- (`folder`, which the page says it carried as one) with what is in it, a link made as the link it is. The kind of
+	-- the thing at `path` is looked at without following a link, so that what was a file or a folder when the drag began
+	-- and is another thing now (a link to somewhere else, a file where a folder was) is turned away, not sent. The
+	-- page tells how far each is (`progress`: the bytes sent and, of a folder, the bytes it has in all, read before it is
+	-- sent) and gives it up (`stopped`) by cancelling the call: a folder is given up at the file it is on, and nothing of
+	-- it stays; a file that is going is written whole (the terminal's writing of one cannot be stopped from here).
 	served.deliver = {
-		params = schema.object({ handle = schema.string(), path = schema.string() }),
-		run = function(p: any)
+		params = schema.object({
+			handle = schema.string(),
+			path = schema.string(),
+			folder = schema.optional(schema.boolean),
+		}),
+		cancel = true,
+		run = function(p: any, call: any)
 			local where = resolve(p.path)
-			local stat = fs.stat(where)
+			local stat = fs.lstat(where)
 			if stat == nil then
 				error(failure("not-found", "It is not there any more."))
-			elseif stat.kind ~= "file" then
-				error(failure("invalid", "That is not a plain file."))
 			end
-			return { size = ops.send(p.handle, where) }
+			local is_folder = stat.kind == "dir"
+			if (not is_folder and stat.kind ~= "file") or is_folder ~= (p.folder == true) then
+				error(failure("invalid", "That is not what was dragged."))
+			end
+			if is_folder then
+				return ops.deliver_folder(p.handle, where, call)
+			end
+			return { size = ops.deliver_file(p.handle, where, stat.size, call) }
 		end,
 	}
 

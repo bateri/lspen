@@ -306,6 +306,7 @@ local function render(size, now, reduce_motion)
 			middle:child(preview.view(pv))
 		end
 		root:child(middle)
+		files.strips(root)
 		root:child(rule_y())
 		root:child(status.view(size.w))
 		palette.view(root)

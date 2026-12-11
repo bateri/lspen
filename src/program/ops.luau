@@ -20,8 +20,11 @@ end
 ops.receive = function(handle: any, to: string, options: any): number
 	return files.receive(handle, to, options)
 end
-ops.send = function(handle: any, from: string): number
-	return files.send(handle, from)
+ops.send = function(handle: any, from: string, options: any?): number
+	return files.send(handle, from, options)
+end
+ops.send_folder = function(handle: any, from: string, options: any?): any
+	return files.send_folder(handle, from, options)
 end
 ops.run = function(argv: { string }, cwd: string?): any
 	return process.run({ argv = argv, cwd = cwd, timeout = 10 })
@@ -46,6 +49,79 @@ local function why(err: any): (string, string)
 		return err.code or "io", err.message or tostring(err.code)
 	end
 	return "io", tostring(err)
+end
+
+-- --- What an application is given of a drag out of the view ---------------------------------------------------------
+
+-- How long, in seconds, the page is left between two tellings of how far a delivery is: a file or a folder in many parts
+-- does not make as many messages, and the page is drawn again a few times a second, not at every part.
+local REPORT_EVERY = 0.25
+
+-- How long the bytes of a folder are counted for at the most, in seconds: the terminal gives a place up that hears nothing
+-- for a while, and the count comes before the first thing is sent. A folder that takes longer is sent with its bytes not told.
+ops.count_seconds = 2
+
+-- What the page is told of the left out of a folder, at the most (an answer is no more than a message may hold).
+local LEFT_OUT_TOLD = 200
+
+-- What tells the page how far a delivery is from the bytes sent (`total` of them in all, where it is known), and says
+-- `false` once the page gave the call up, which gives a folder up.
+local function reporter(call: any, total: number?): (number) -> boolean
+	local told = nil
+	return function(sent: number): boolean
+		if call.cancelled then
+			return false
+		end
+		local now = pencere.time.monotonic()
+		if told == nil or now - told >= REPORT_EVERY or sent == total then
+			told = now
+			call:progress(sent, total)
+		end
+		return true
+	end
+end
+
+-- Writes the plain file at `from`, `size` bytes, to the place `handle` names.
+function ops.deliver_file(handle: any, from: string, size: number, call: any): number
+	return ops.send(handle, from, { progress = reporter(call, size) })
+end
+
+-- Writes the folder at `from` to the place `handle` names, with what is in it. Its bytes in all are counted first
+-- (a link is no more than a link, and what cannot be read is not counted), so that the page can say how far it is;
+-- where they cannot be counted in `ops.count_seconds` they are not told. What the terminal did not take, or this program could not read, is
+-- in `left_out`, as `{ path, reason }` (the first of them, and how many there were in all).
+function ops.deliver_folder(handle: any, from: string, call: any): any
+	local began = pencere.time.monotonic()
+	local bytes = 0
+	local counted = pcall(fs.walk, from, {
+		on_entries = function(entries)
+			-- What is sent is the bytes of the files: a link's own size and a folder's are not among them.
+			for _, entry in entries do
+				if entry.kind == "file" and entry.size ~= nil then
+					bytes += entry.size
+				end
+			end
+			return not call.cancelled and pencere.time.monotonic() - began < ops.count_seconds
+		end,
+	})
+	local total = if counted then bytes else nil
+	local sent = ops.send_folder(handle, from, { progress = reporter(call, total) })
+	local left = {}
+	for index, each in sent.left_out or {} do
+		if index > LEFT_OUT_TOLD then
+			break
+		end
+		left[index] = { path = text.to_wire(each.path), reason = each.reason }
+	end
+	return {
+		folder = true,
+		bytes = sent.bytes,
+		files = sent.files,
+		folders = sent.folders,
+		links = sent.links,
+		left_out = left,
+		left_out_count = sent.left_out ~= nil and #sent.left_out or 0,
+	}
 end
 
 local function taken(where: string): boolean
