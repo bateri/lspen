@@ -32,8 +32,8 @@ previous one did.
   that takes them and they are written there as what they are, up to 64 at a time, from this computer or from a server;
   what is in the pane stays where it was, and a name keeps its own but for a dot it begins with (or a number, where the
   folder has it already: `name 2.txt`). A folder arrives with everything in it, `.git` and the links as links; what
-  cannot be read is left out and listed. One bar and a Stop for each drag (or "Stop sending" in the palette), and what became of it stays at the
-  foot of the pane until you close it. A link is not carried: onto a terminal pane it is typed as its path, as before.
+  cannot be read is left out and listed. One line at the foot of the pane for all the drags that go at once, with one bar and one Stop (or "Stop sending" in the palette); "Sent
+  proje" goes by itself after a few seconds, and what is amiss (left out, failed, stopped) stays there until the next drag out takes its place or you close it. A link is not carried: onto a terminal pane it is typed as its path, as before.
 - **Dropping files in.** Files dragged in from another program go into the folder they come down on, or the open one.
 - **The trash, new folders and names.** `⌘⌫` moves names to the trash, `⌥⌘N` makes a folder and `F2` renames.
 - **Open elsewhere.** `Enter` opens a file (in textpen beside the pane in bateri, in `$EDITOR`, or the system's own

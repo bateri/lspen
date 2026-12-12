@@ -607,11 +607,14 @@ function files.carried(event)
 	return true
 end
 
--- --- What became of a drag out, shown until the person closes it -------------------------------------------------------
+-- --- What became of a drag out, on the one line there is ----------------------------------------------------------------
 
 -- Each drag an application takes files from is a run: the bar of how far it is and Stop while it goes, then what came of
--- it (what was sent, what could not be, what was left out of a folder, what was stopped) until the person closes it. A
--- result is not a passing note: the person is looking at the application the files went to, not at the page.
+-- it (what was sent, what could not be, what was left out of a folder, what was stopped). The runs that are going at once
+-- are one line (one bar, one Stop for all of them), and the line is never more than one: the next drag out takes the
+-- place of what the last came to. What came of a drag that went whole goes by itself after a few seconds; a result that
+-- is not that stays, so that it is read, until the next drag out or the person's cross: the person is looking at the
+-- application the files went to, not at the page.
 local runs_made = 0
 
 -- The words that say why a name of a folder was left out, by what the program tells.
@@ -624,8 +627,23 @@ local LEFT_OUT = {
 	io = "could not be written",
 }
 
--- What the lines of the result tell of what was left out at the most, and how many strips are drawn at once.
-local MOST_LINES, MOST_STRIPS = 5, 3
+-- What the lines of the result tell of what was left out at the most.
+local MOST_LINES = 5
+
+-- How long what came of a drag that went whole is shown, seconds.
+local FADE = 3
+
+-- When what a drag that went whole came to is gone from the line (the clock of the page), once it is shown.
+local fade = { at = nil }
+
+-- The line is put away: what it showed is not shown again, and a drag that asks again is a new one.
+function files.close_line()
+	for _, run in S.outs do
+		run.closed = true
+	end
+	S.outs = {}
+	fade.at = nil
+end
 
 local function run_of(state)
 	local said = state.said
@@ -651,6 +669,10 @@ local function run_of(state)
 		final = false,
 		closed = false,
 	}
+	-- The drags that are going are one line with this; where none is, what the last came to gives its place.
+	if not kit.sending() then
+		files.close_line()
+	end
 	S.outs[#S.outs + 1] = run
 	state.run = run
 	return run
@@ -854,6 +876,8 @@ function files.result(run)
 	local what = run.total == 1 and run.name or (run.total .. " items")
 	local tone, head = "ok", "Sent " .. what
 	local lines = {}
+	-- A single thing that was left out is said at the head, with where it was; more are counted there and listed below.
+	local only = run.left_out_count == 1 and run.left_out[1] or nil
 	for _, each in run.failed do
 		lines[#lines + 1] = (run.total > 1 and each.name ~= nil and (each.name .. ": ") or "") .. each.why
 	end
@@ -865,11 +889,15 @@ function files.result(run)
 		tone, head = "warn", "Stopped"
 		-- What the program can give up is a folder (at the file it is on) and the files not begun; a file that is going is
 		-- sent whole, since the terminal's writing of one cannot be stopped from here.
-		if run.stopped_folders > 0 then
-			lines[#lines + 1] = "A folder that was not whole is not left where it was going."
-		end
-		if run.stopped_files > 0 then
-			lines[#lines + 1] = "A file that was already going may still arrive whole."
+		if run.stopped_files == 0 and run.sent == 0 then
+			head = "Stopped \u{2014} nothing was left where it was going"
+		else
+			if run.stopped_folders > 0 then
+				lines[#lines + 1] = "A folder that was not whole is not left where it was going."
+			end
+			if run.stopped_files > 0 then
+				lines[#lines + 1] = "A file that was already going may still arrive whole."
+			end
 		end
 	elseif run.given_up > 0 then
 		tone, head = "warn", "Given up in the application"
@@ -878,79 +906,139 @@ function files.result(run)
 		tone, head = "warn", string.format("Sent %d of %d", run.sent, run.total)
 	elseif run.left_out_count > 0 then
 		tone = "warn"
-		head = string.format("Sent %s, with %d left out", what, run.left_out_count)
+		if only ~= nil then
+			head = string.format(
+				"Sent %s \u{2014} %s %s",
+				what,
+				only.path,
+				LEFT_OUT[only.reason] or ("was refused (" .. tostring(only.reason) .. ")")
+			)
+		else
+			head = string.format("Sent %s \u{2014} %d left out", what, run.left_out_count)
+		end
 	end
 	if run.stopped and run.sent > 0 then
 		table.insert(lines, 1, string.format("%d of %d was sent whole.", run.sent, run.total))
 	end
-	for index, each in run.left_out do
-		if index > MOST_LINES then
-			break
+	if only == nil then
+		for index, each in run.left_out do
+			if index > MOST_LINES then
+				break
+			end
+			lines[#lines + 1] = each.path
+				.. " "
+				.. (LEFT_OUT[each.reason] or ("was refused (" .. tostring(each.reason) .. ")"))
 		end
-		lines[#lines + 1] = each.path
-			.. " "
-			.. (LEFT_OUT[each.reason] or ("was refused (" .. tostring(each.reason) .. ")"))
-	end
-	if run.left_out_count > MOST_LINES then
-		lines[#lines + 1] = string.format("and %d more left out", run.left_out_count - MOST_LINES)
+		if run.left_out_count > MOST_LINES then
+			lines[#lines + 1] = string.format("and %d more left out", run.left_out_count - MOST_LINES)
+		end
 	end
 	return tone, head, lines
 end
 
--- One strip for each drag out: the bar and Stop while it goes, its result and a button to close it after.
-function files.strips(root)
-	-- The newest few are drawn; the ones before them are there behind, and come when those are closed.
-	local first = math.max(#S.outs - MOST_STRIPS + 1, 1)
-	if first > 1 then
-		root:child(
-			b.text(string.format("%d earlier results behind these", first - 1))
-				:color("dim")
-				:text_size(12)
-				:px(12)
-				:py(2)
-				:no_shrink()
-		)
+-- What the drags of the line came to together: what one came to, or where there are several, that they were sent, or what
+-- is amiss of them (the one that is, or a word for how many and a line for each).
+local function together(runs)
+	if #runs == 1 then
+		return files.result(runs[1])
 	end
-	for index = first, #S.outs do
-		local run = S.outs[index]
-		local id = "out" .. run.id
-		local words = b.div():col():gap(4):min_w(0)
-		local props = { words = words }
-		if run.final then
-			local tone, head, lines = files.result(run)
-			words:child(b.text(head):weight(600):wrap())
-			for _, line in lines do
-				words:child(b.text(line):color("dim"):text_size(12):wrap())
-			end
-			props.tone, props.dismiss = tone, "Close"
-		else
-			local at = math.min(run.settled + 1, run.total)
-			words:child(
-				b.text(run.total == 1 and ("Sending " .. run.name) or string.format("Sending %d of %d", at, run.total))
-			)
-			words:child(u:progress(files.fraction(run), { label = "Sending" }))
-			props.tone, props.actions = "info", { { key = "stop", title = "Stop" } }
+	local total, amiss = 0, {}
+	for _, run in runs do
+		total += run.total
+		local tone, head, lines = files.result(run)
+		if tone ~= "ok" then
+			amiss[#amiss + 1] = { tone = tone, head = head, lines = lines }
 		end
-		root:child(u:banner(id, props))
 	end
+	if #amiss == 0 then
+		return "ok", "Sent " .. total .. " items", {}
+	elseif #amiss == 1 then
+		return amiss[1].tone, amiss[1].head, amiss[1].lines
+	end
+	local tone, lines = "warn", {}
+	for _, each in amiss do
+		tone = each.tone == "bad" and "bad" or tone
+		lines[#lines + 1] = each.head
+	end
+	return tone, string.format("%d of %d drags did not go whole", #amiss, #runs), lines
 end
 
--- What the person did to the strip of a drag out: Stop, or close.
-function files.out_action(id, action)
-	for index, run in S.outs do
-		if run.id == id then
-			if action.kind == "press" and action.key == "stop" then
-				stop(run)
-			elseif action.kind == "dismiss" then
-				run.closed = true
-				table.remove(S.outs, index)
-			else
-				return nil
-			end
-			return true
+-- The words and the bar of the drags that are going, one for all: what the one that goes says, or how many items they are.
+local function sending_of(going)
+	local total, done = 0, 0
+	for _, run in going do
+		total += run.total
+		done += files.fraction(run) * run.total
+	end
+	local words = nil
+	if #going > 1 then
+		words = string.format("Sending %d items", total)
+	elseif total == 1 then
+		words = "Sending " .. going[1].name
+	else
+		words = string.format("Sending %d of %d", math.min(going[1].settled + 1, total), total)
+	end
+	return words, total > 0 and done / total or 0
+end
+
+-- The one line of the drags out: the bar and Stop while they go, what they came to after. It goes by itself some seconds
+-- after drags that went whole, stays where something is amiss until the next drag out or the person's cross.
+function files.strips(root)
+	if #S.outs == 0 then
+		fade.at = nil
+		return
+	end
+	local words = b.div():col():gap(4):min_w(0)
+	local props = { words = words }
+	local going = {}
+	for _, run in S.outs do
+		if not run.final then
+			going[#going + 1] = run
 		end
 	end
-	return nil
+	if #going > 0 then
+		fade.at = nil
+		local what, fraction = sending_of(going)
+		words:child(b.text(what))
+		words:child(u:progress(fraction, { label = "Sending" }))
+		props.tone, props.actions = "info", { { key = "stop", title = "Stop" } }
+	else
+		local tone, head, lines = together(S.outs)
+		if tone == "ok" then
+			-- It is shown for a moment from when it is drawn, and the page is drawn again when the moment is over.
+			fade.at = fade.at or (u.now + FADE)
+			if fade.at <= u.now then
+				files.close_line()
+				return
+			end
+			u:wake_at(fade.at)
+		else
+			fade.at = nil
+		end
+		words:child(b.text(head):weight(600):wrap())
+		for _, line in lines do
+			words:child(b.text(line):color("dim"):text_size(12):wrap())
+		end
+		props.tone, props.dismiss = tone, "Close"
+		props.icon = tone == "ok" and "check" or "warning"
+	end
+	local line = b.div():id("out-line")
+	if not u.reduce_motion then
+		line:motion({ seconds = 0.2, exit = { opacity = 0, seconds = 0.2 } })
+	end
+	root:child(line:child(u:banner("out", props)))
+end
+
+-- What the person did to the line of the drags out: Stop, or close.
+function files.out_action(action)
+	if action.kind == "press" and action.key == "stop" then
+		files.stop_sending()
+	elseif action.kind == "dismiss" then
+		files.close_line()
+	else
+		return nil
+	end
+	return true
 end
 
 -- Gives up the drags that are going.
@@ -1104,9 +1192,8 @@ end
 
 -- An answer of the question that was asked: whether it was one, and its reply.
 function files.action(action)
-	local out = string.match(tostring(action.from), "^out(%d+)$")
-	if out ~= nil then
-		return files.out_action(tonumber(out), action)
+	if action.from == "out" then
+		return files.out_action(action)
 	end
 	if action.from ~= "ask" then
 		return nil

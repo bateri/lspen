@@ -1720,41 +1720,63 @@ test(
 	end
 )
 
-test("what a drag out came to stays on the page until the person closes it, and what was left out is listed", function()
+test(
+	"what a drag out came to that is not whole stays until the next drag or the person closes it, and what was left out is listed",
+	function()
+		local page = open({
+			told = {
+				["/home/me/Documents"] = {
+					folder = true,
+					left_out_count = 7,
+					left_out = {
+						{ path = "raw/a.cr3", reason = "unreadable" },
+						{ path = "run.sock", reason = "special" },
+						{ path = "x", reason = "name" },
+						{ path = "y", reason = "link" },
+						{ path = "z", reason = "io" },
+					},
+				},
+			},
+		})
+		page:get_by_id("files/row/Documents"):drag_out(5000, 400)
+		page:finish_carry(true)
+		page:deliver(1, test.temp_dir())
+		says(page, "Sent Documents \u{2014} 7 left out")
+		says(page, "Documents/raw/a.cr3 could not be read")
+		says(page, "Documents/run.sock is not a file or a folder")
+		says(page, "and 2 more left out")
+		-- It is not a note that goes: the person goes on, and a good while after it is there still.
+		page:get_by_role("option", { name = "Projects" }):click()
+		page:press("enter")
+		page:wait_for(function()
+			return page:says("Projects") and page:get_by_role("button", { name = "Close" }):exists()
+		end)
+		page:advance(30)
+		assert(page:says("Sent Documents \u{2014} 7 left out"), "the result is still there")
+		page:get_by_role("button", { name = "Close" }):click()
+		gone(page, "Sent Documents \u{2014} 7 left out")
+	end
+)
+
+test("a single name that was left out of a folder is said at the head of the line, with why", function()
 	local page = open({
 		told = {
 			["/home/me/Documents"] = {
 				folder = true,
-				left_out_count = 7,
-				left_out = {
-					{ path = "raw/a.cr3", reason = "unreadable" },
-					{ path = "run.sock", reason = "special" },
-					{ path = "x", reason = "name" },
-					{ path = "y", reason = "link" },
-					{ path = "z", reason = "io" },
-				},
+				left_out_count = 1,
+				left_out = { { path = "raw/a.cr3", reason = "unreadable" } },
 			},
 		},
 	})
 	page:get_by_id("files/row/Documents"):drag_out(5000, 400)
 	page:finish_carry(true)
 	page:deliver(1, test.temp_dir())
-	says(page, "Sent Documents, with 7 left out")
-	says(page, "Documents/raw/a.cr3 could not be read")
-	says(page, "Documents/run.sock is not a file or a folder")
-	says(page, "and 2 more left out")
-	-- It is not a note that goes: the person goes on and it is there still.
-	page:get_by_role("option", { name = "Projects" }):click()
-	page:press("enter")
-	page:wait_for(function()
-		return page:says("Projects") and page:get_by_role("button", { name = "Close" }):exists()
-	end)
-	assert(page:says("Sent Documents, with 7 left out"), "the result is still there")
-	page:get_by_role("button", { name = "Close" }):click()
-	gone(page, "Sent Documents, with 7 left out")
+	says(page, "Sent Documents \u{2014} Documents/raw/a.cr3 could not be read")
+	page:advance(30)
+	assert(page:says("Documents/raw/a.cr3 could not be read"), "it stays")
 end)
 
-test("a file that was sent is told as sent, and stays too", function()
+test("a file that was sent is told as sent, and the line goes by itself", function()
 	local page = open()
 	mark(page, "archive.pdf", "main.rs")
 	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
@@ -1763,7 +1785,107 @@ test("a file that was sent is told as sent, and stays too", function()
 	page:deliver(1, into)
 	page:deliver(2, into)
 	says(page, "Sent 2 items")
-	assert(page:get_by_role("button", { name = "Close" }):exists(), "it is closed by the person")
+	assert(page:get_by_role("button", { name = "Close" }):exists(), "it can be closed by the person")
+	-- It is there for a moment, and the page draws no frame while it waits for the moment to be over.
+	page:advance(1.5)
+	assert(page:says("Sent 2 items"), "it is shown for a few seconds")
+	page:advance(2.5)
+	gone(page, "Sent 2 items")
+	assert(not page:get_by_role("button", { name = "Close" }):exists(), "nothing is left of it")
+end)
+
+test("the line of a drag that went whole goes by itself with less motion too", function()
+	local made = program()
+	local page = test.open({ calls = made.calls, size = { 1100, 700 }, reduce_motion = true })
+	expect(page):to_say("archive.pdf")
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	says(page, "Sent archive.pdf")
+	page:advance(4)
+	gone(page, "Sent archive.pdf")
+end)
+
+test("drags that go at once are one line, with one bar and one Stop, and what they came to is one line too", function()
+	local page = open({ hold = { "deliver" } })
+	local into = test.temp_dir()
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "Sending archive.pdf")
+	page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "Sending 2 items")
+	assert(not page:says("Sending archive.pdf"), "the drags are not a line each")
+	expect(#page:get_by_role("progress"):all()):to_be(1)
+	expect(#page:get_by_role("button", { name = "Stop" }):all()):to_be(1)
+	page:get_by_role("button", { name = "Stop" }):click()
+	says(page, "Stopped")
+	for _, call in ipairs(page:calls("deliver")) do
+		assert(call.cancelled, "the one Stop gives all of them up")
+	end
+	expect(#page:get_by_role("button", { name = "Close" }):all()):to_be(1)
+end)
+
+test("drags that went whole one after the other are one line that says how many items", function()
+	local page = open()
+	local into = test.temp_dir()
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "Sent archive.pdf")
+	page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "Sent main.rs")
+	assert(not page:says("Sent archive.pdf"), "the next drag took the place of the last")
+	expect(#page:get_by_role("button", { name = "Close" }):all()):to_be(1)
+end)
+
+test("what a drag came to that is amiss stays, and the next drag out takes its place: lines never pile up", function()
+	local page = open({
+		refuse = {
+			["/home/me/main.rs"] = "Main could not be written.",
+			["/home/me/notes.md"] = "Notes could not be written.",
+		},
+	})
+	local into = test.temp_dir()
+	page:get_by_id("files/row/main.rs"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "main.rs could not be sent")
+	says(page, "Main could not be written.")
+	-- Nothing is asked of the person: it is there a good while after, and is still the one line.
+	page:advance(30)
+	assert(page:says("main.rs could not be sent"), "it stays")
+	expect(#page:get_by_role("button", { name = "Close" }):all()):to_be(1)
+	-- The next drag out is the line now, whether it goes whole or not.
+	page:get_by_id("files/row/notes.md"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "notes.md could not be sent")
+	assert(not page:says("main.rs could not be sent"), "the last is not left behind")
+	expect(#page:get_by_role("button", { name = "Close" }):all()):to_be(1)
+	page:get_by_id("files/row/archive.pdf"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, into)
+	says(page, "Sent archive.pdf")
+	assert(not page:says("notes.md could not be sent"), "a drag that went whole takes it place too")
+	expect(#page:get_by_role("button", { name = "Close" }):all()):to_be(1)
+	-- And that one goes by itself, being whole.
+	page:advance(4)
+	gone(page, "Sent archive.pdf")
+end)
+
+test("a folder that was stopped before it was whole says that nothing of it was left", function()
+	local page = open({ hold = { "deliver" } })
+	page:get_by_id("files/row/Documents"):drag_out(5000, 400)
+	page:finish_carry(true)
+	page:deliver(1, test.temp_dir())
+	says(page, "Sending Documents")
+	page:get_by_role("button", { name = "Stop" }):click()
+	says(page, "Stopped \u{2014} nothing was left where it was going")
 end)
 
 test("a drag has one bar however many files it asks for, and Stop gives all of them up", function()
