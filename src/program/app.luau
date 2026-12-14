@@ -23,7 +23,14 @@ end
 local app = calls.new({ start = read.positionals[1] })
 
 local outcome = pencere.serve({
+	-- What a terminal writes above the view, and the icon it draws beside it (tools/icon.mjs draws them).
 	title = "lspen",
+	icons = {
+		{ file = "assets/icon-32-dark.png", theme = "dark" },
+		{ file = "assets/icon-64-dark.png", theme = "dark" },
+		{ file = "assets/icon-32-light.png", theme = "light" },
+		{ file = "assets/icon-64-light.png", theme = "light" },
+	},
 	calls = app.calls,
 	topics = app.topics,
 	fallback = function()
