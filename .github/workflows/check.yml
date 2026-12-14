@@ -1,0 +1,53 @@
+# The gate on every push to main and to a release branch, and every pull request: `make check` (formatting, the program
+# built into one file, the tests of the program and of the page, which `pencere test` opens under a host with no
+# screen, and the tests of the installer and of the release checks), on Linux and macOS.
+#
+# pencere, which lspen is built and tested with, is the one in tools/pencere-ref: `make check`
+# fetches it at that commit into ~/.cache/pencere-build/<commit> and builds its command and its
+# runner of tests there (`make pencere`), as it does on a maintainer's machine, so the gate holds
+# lspen to the kit it is written for and to nothing else. Moving it is a change of that file, and of
+# lspen's page when the kit moved.
+name: check
+
+on:
+  push:
+    branches: [main, "release/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # How long a call of the page may take in the tests that open it under the host with no screen. The
+      # floor's 250 ms is the wall clock's, and a shared runner that runs several test files at once takes
+      # longer than a machine at rest: pencere's own gate sets the same (kit/drive's README).
+      PENCERE_CALL_MS: 5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # The Rust pencere is built with (its rust-version), as a release builds it.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.99.1
+      - name: Install StyLua
+        run: cargo install stylua --locked --features luau --version 2.6.0 --root "$RUNNER_TEMP/stylua"
+      - name: make check
+        run: |
+          export PATH="$RUNNER_TEMP/stylua/bin:$PATH"
+          make check
+      - name: Say what the gate was held to
+        run: |
+          {
+            echo "### What this run was held to"
+            echo
+            echo "pencere at \`$(make -s pencere-ref)\` (\`tools/pencere-ref\`): its \`pencere\` command and its runner of tests (\`pencere-test\`), which opens the page under a host with no screen."
+          } >> "$GITHUB_STEP_SUMMARY"
