@@ -7,9 +7,11 @@ previous one did.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
 ### Added
 
-- lspen's tab shows its own mark, a folder with a `›` in it, in place of the plain terminal glyph.
+- **Its own mark.** lspen's tab shows a folder with a `›` in it, in place of the plain terminal glyph.
 
 ## [0.1.0] - 2026-12-14
 
