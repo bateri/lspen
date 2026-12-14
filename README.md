@@ -14,7 +14,7 @@ release in `~/.local/bin`, after checking it against the release's `SHA256SUMS`:
 curl -fsSL https://raw.githubusercontent.com/bateri/lspen/main/install.sh | sh
 ```
 
-To see the interface you need a terminal that hosts pencere views: [bateri](https://github.com/bateri/bateri).
+To see the interface you need a terminal that hosts pencere views: [bateri](https://github.com/bateri/bateri), from its 0.36.
 In any other terminal lspen says that the terminal shows no views. To browse a server, `ssh` to it
 from a bateri pane, run the same line there, and start `lspen`.
 

@@ -7,6 +7,8 @@ previous one did.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-14
+
 ### Added
 
 - **A file browser in your terminal pane.** Browse the folders and files of the machine the pane runs on:
